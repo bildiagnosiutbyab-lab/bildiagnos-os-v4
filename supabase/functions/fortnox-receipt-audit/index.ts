@@ -1,3 +1,4 @@
+import { inspectAccountsAndZettle } from "./preflight.mjs";
 import {createClient} from "npm:@supabase/supabase-js@2.49.1";
 const CORS={"access-control-allow-origin":"https://bildiagnosiutbyab-lab.github.io","access-control-allow-headers":"authorization,apikey,content-type,x-client-info","access-control-allow-methods":"POST,OPTIONS","content-type":"application/json; charset=utf-8","cache-control":"no-store"};
 const out=(x:unknown,s=200)=>new Response(JSON.stringify(x),{status:s,headers:CORS});
@@ -35,15 +36,8 @@ Deno.serve(async(req:Request)=>{
  if(configError||!config)return out({error:"Accounting configuration unavailable",postingEnabled:false},409);
  const body=await req.clone().json().catch(()=>({}));
  if(body?.action==="preflight"){
-   const entries=Array.from(new Set([config.swish_debit_account,config.zettle_clearing_account,config.sales_credit_account,1930,3001,3011,2611,1510,1580,3740,6570].filter(Boolean)));
-   const preflightDate=localDate(new Date().toISOString())!;
-   const vals=await Promise.all(entries.map(async account=>({account,...await read("/accounts/"+account+"?financialyeardate="+preflightDate,token)})));
-   const series=await read("/voucherseries/"+encodeURIComponent(config.voucher_series)+"/financialyeardate="+preflightDate,token);
-   const year=await read("/financialyears/?date="+preflightDate,token);
-   return out({ok:true,mode:"fortnox_readonly_account_preflight",postingEnabled:false,
-     accounts:vals.map(x=>({account:x.account,found:x.ok,http:x.status,active:x.data?.Account?.Active,description:x.data?.Account?.Description||x.data?.Account?.Name||null})),
-     voucherSeries:{code:config.voucher_series,found:series.ok,http:series.status,description:series.data?.VoucherSeries?.Description||null},
-     financialYear:{found:year.ok,http:year.status,data:year.data?.FinancialYears||null}});
+   const pacedRead=async(path:string)=>{const result=await read(path,token);await new Promise(r=>setTimeout(r,220));return result;};
+   return out(await inspectAccountsAndZettle(pacedRead,config,localDate(new Date().toISOString())!));
  }
  const {data:jobs,error:jerr}=await db.from("fortnox_receipt_sync_jobs").select("id,payment_id,work_order_id,amount,payment_method,review_reason,reconciliation_basis,status").eq("workshop_id",member.workshop_id).order("created_at",{ascending:true});
  if(jerr||!jobs)return out({error:"Queue unavailable"},500);

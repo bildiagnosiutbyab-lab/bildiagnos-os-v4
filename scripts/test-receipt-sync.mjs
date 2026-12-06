@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildReceiptVoucher, sameVoucher, assessDuplicates, syncReceipt, stockholmDate } from '../supabase/functions/fortnox-receipt-sync/accounting.mjs';
-const config = { swish_debit_account: 1930, zettle_clearing_account: 1510, sales_credit_account: 3001, vat_credit_account: 2611, rounding_account: 3740, voucher_series: 'A', zettle_sales_source: 'bildiagnos', validated_at: '2026-12-06', automatic_posting_enabled: true };
+const config = { swish_debit_account: 1930, zettle_clearing_account: 1580, sales_credit_account: 3001, vat_credit_account: 2611, rounding_account: 3740, voucher_series: 'A', zettle_sales_source: 'bildiagnos', validated_at: '2026-12-06', automatic_posting_enabled: true };
 const payment = { id: '00000000-0000-4000-8000-000000000001', status: 'accepted', method: 'Swish', amount: 2401, accepted_at: '2026-12-05T23:30:00Z', receipt_reference: 'KV-700214', accounting_snapshot: { version: 1, basis: 'live_order', vat_rate: 25, subtotal: 1921, vat: 480.25, total: 2401.25, lines: [{ quantity: 1, unit_price: 1921, vat_rate: 25 }] } };
 const clone = x => structuredClone(x);
 const expected = buildReceiptVoucher(payment, config);
@@ -23,7 +23,7 @@ test('upward rounding and card clearing retain full gross sale', () => {
   const p = clone(payment); p.method = 'Zettle / Kort'; p.amount = 2;
   Object.assign(p.accounting_snapshot, { subtotal: 1.4, vat: 0.35, total: 1.75, lines: [{ quantity: 1, unit_price: 1.4, vat_rate: 25 }] });
   const rows = buildReceiptVoucher(p, config).Voucher.VoucherRows;
-  assert.deepEqual(rows.map(x => [x.Account,x.Debit,x.Credit]), [[1510,2,0],[3001,0,1.4],[2611,0,.35],[3740,0,.25]]);
+  assert.deepEqual(rows.map(x => [x.Account,x.Debit,x.Credit]), [[1580,2,0],[3001,0,1.4],[2611,0,.35],[3740,0,.25]]);
 });
 test('DPF example: 5600 net + 1400 VAT = 7000', () => {
   const p = clone(payment); p.amount = 7000;

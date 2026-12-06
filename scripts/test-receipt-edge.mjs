@@ -59,3 +59,15 @@ test('disabled accounting config blocks sync before token or external accounting
   const response=await rt.handle(new Request('https://example.test',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({paymentId:'00000000-0000-4000-8000-000000000001',action:'sync'})}));
   assert.equal((await response.json()).reason,'accounting_configuration_not_validated');assert.equal(calls,0);
 });
+
+test('series validation uses a fiscal-year query, never a slash path',async()=>{
+ let seen=false;
+ const {api}=runtime(async url=>{
+  const u=new URL(url);
+  if(u.pathname==='/3/financialyears')return ok({FinancialYears:[{Id:2}]});
+  if(u.pathname==='/3/accounts/1930')return ok({Account:{Number:1930,Active:true}});
+  assert.equal(u.pathname,'/3/voucherseries/A');assert.equal(u.searchParams.get('financialyeardate'),'2026-12-06');seen=true;
+  return ok({VoucherSeries:{Code:'A'}});
+ });
+ await api.preflight({Voucher:{TransactionDate:'2026-12-06',VoucherSeries:'A',VoucherRows:[{Account:1930}]}});assert.equal(seen,true);
+});

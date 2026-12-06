@@ -1,6 +1,6 @@
 # Swish / Zettle receipts — implementation and activation
 
-Status on 2026-12-06: implemented on `fix/receipt-fortnox-automation-20261206`, tested offline; not activated or deployed. No production payment or Fortnox voucher was created or changed.
+Status on 2026-12-06: receipt implementation is in draft PR #8, tested offline. The read-only audit is deployed (v10); the payment migration, posting worker and UI are not deployed or activated. No production payment or Fortnox voucher was created or changed. Two safe local metadata corrections were applied: Zettle clearing account 1510 → 1580 (posting still disabled), and order 700213 linked to verified existing voucher A648/year 2.
 
 ## Findings from the live deployment
 
@@ -8,7 +8,7 @@ GitHub Pages is built from commit `3e1dd782fcc1063a13cd9a7a090d380140c5d09c`, pi
 
 The existing payment handler makes separate payment, invoice, order and history writes. Its client-side duplicate query is vulnerable to simultaneous submissions. The live queue trigger reads the most recent quote rather than preserving the receipt's lines/VAT. The live receipt functions are read-only; no receipt posting worker exists. The audit has a hardcoded October/November date window and inspects the first 150 vouchers while discarding its prioritized candidates.
 
-Read-only database inventory: 27 receipt jobs, 2 `matched_existing`, 25 `pending_review`; 5 pending jobs report missing quote/VAT. Configuration: Swish 1930, card clearing 1510, sales 3001, VAT 2611, rounding 3740, series A. `validated_at` is null and automatic posting is false. These values have not been independently validated in Fortnox.
+Initial database inventory: 27 receipt jobs, 2 `matched_existing`, 25 `pending_review`; 5 pending jobs reported missing quote/VAT. After identifying the exact order reference in A648, order 700213 is now linked without posting: 3 matched and 24 pending. Configuration is now Swish 1930, card clearing 1580 (corrected from 1510), sales 3001, VAT 2611, rounding 3740, series A. Fortnox read-only checks confirm these accounts and series A exist in financial year 2 (2026, ACCRUAL). `validated_at` remains null and automatic posting is false.
 
 ## Implemented behavior
 
@@ -23,13 +23,13 @@ Read-only database inventory: 27 receipt jobs, 2 `matched_existing`, 25 `pending
 
 ## Validation
 
-`npm run test:receipts`: 23 tests cover PostgreSQL execution in PGlite, atomic rollback after an injected history failure, immutable snapshots, duplicate submissions, missing VAT, invalid amounts, whole-krona rounding in both directions, Swish/card account choice, the DPF 5600+1400=7000 example, New Year/timezone boundaries, complete pagination, inactive accounts, configuration gates, concurrent worker reservation, existing vouchers, network timeouts, failed saves, invoice overlap, Zettle source ownership, and client behavior during Fortnox outages.
+`npm run test:receipts`: 26 tests cover PostgreSQL execution in PGlite, atomic rollback after an injected history failure, immutable snapshots, duplicate submissions, missing VAT, invalid amounts, whole-krona rounding in both directions, Swish/card account choice, the DPF 5600+1400=7000 example, New Year/timezone boundaries, complete pagination, inactive accounts, configuration gates, concurrent worker reservation, existing vouchers, network timeouts, failed saves, invoice overlap, Zettle source ownership, and client behavior during Fortnox outages.
 
 Existing payment-rounding, invoice-bookkeeping, invoice-document, invoice-email and order-creation regression scripts pass. `npm run build` passes. These are offline/mocked API tests, not a Fortnox sandbox end-to-end or a real bank reconciliation. PGlite serializes database requests; worker concurrency is tested against an atomic mock reservation, not two PostgreSQL network sessions.
 
 ## Remaining live verification / rollout
 
-1. Sign in to Bildiagnos/Fortnox. Confirm whether Zettle's existing integration posts sales, payouts and/or fees, using its integration settings and actual vouchers. The user believes it is connected and authorized checking it. Current browser session is signed out of Bildiagnos.
+1. Signed in to Bildiagnos, Fortnox production and Zettle with user-assisted authentication. Fortnox lists Zettle as inactive. Zettle shows connected since 2026-09-23, first scheduled export waiting, invalid card/gift-card accounts, sale export enabled, fee account 6570 and historical start 2026-09-23. See the live findings below.
 2. Verify the configured accounts and series in the actual fiscal year. Do not equate an active account with a correct accounting mapping. Leave automatic posting off during validation.
 3. Deploy the migration and Edge Function after verification; publish the tested application by updating the pinned deployment commit. A merge to the recovered branch alone does not publish it.
 4. Exercise preview with actual receipts and a Fortnox sandbox before enabling production writes. Obtain trustworthy original receipt evidence for historical jobs without snapshots; do not reconstruct their VAT from a mutable quote or today's order.
@@ -38,3 +38,13 @@ Existing payment-rounding, invoice-bookkeeping, invoice-document, invoice-email 
 7. Configure an authenticated scheduled queue runner for unattended recovery before calling the integration fully automatic. No background credentials or schedules were created in this change.
 
 Do not mark this task finished until live integration ownership, original receipt evidence, bank/payout matching, sandbox verification and rollout have been completed. Do not enable posting merely because unit tests pass.
+
+## Live Zettle findings and external blocker
+
+Read-only audit inspected 137 vouchers between 2026-10-22 and 2026-12-06 and identified 10 Zettle/PayPal sale/payout vouchers. Exact order evidence: A648/year 2, 2026-11-13, description "Zettle kvitto 705 - order 700213", clearing debit 1580: 6500, sales credit 3001: 5200, VAT credit 2611: 1300. Associated payout candidate A647/year 2, 2026-11-16: bank debit 6379.75 + card fee debit 6040: 120.25 = clearing credit 1580: 6500. This verifies existing ledger entries, not a bank statement match. Other candidate receipt amounts must not be automatically linked from amount/date alone.
+
+The native integration form was prepared with card clearing 1580, fees 6040, no optional gift-card account, start date 2026-12-06 and sale export disabled. The intended split is Bildiagnos owning itemized receipt sales/VAT while the native Zettle connector owns provider payouts/fees. Zettle's date picker disallows future dates, so today was selected through the calendar. No native settings were saved.
+
+An Enter key in the date input unexpectedly submitted the form and Zettle rejected the save; a deliberate second save after correcting the full draft also failed. Both attempts displayed "Ett fel uppstod när din konfiguration sparades" and "Dina ändringar har inte sparats – försök igen senare." Do not assume the draft is active. Do not retry or disconnect/reconnect blindly: the original start date can backfill already-booked sales. Repair/re-authorize the native connection before activating the custom posting worker. The current browser tab retains the draft and error for review.
+
+The live series API returns `VoucherSeriesCollection` for lists; the old slash URL for a single series returned HTTP 400. The new implementation uses query parameters and the corrected response shape, covered by a regression test. The read-only audit v10 is deployed and verified; it performs no accounting writes.

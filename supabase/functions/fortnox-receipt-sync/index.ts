@@ -28,7 +28,7 @@ export function fortnoxAPI(token: string) {
         const a = (await request(`/accounts/${account}?financialyeardate=${v.TransactionDate}`)).Account;
         if (!a || ![true, 'true'].includes(a.Active) || Number(a.Number) !== account) throw new Error('account_inactive_or_missing');
       }
-      const s = await request(`/voucherseries/${encodeURIComponent(v.VoucherSeries)}/financialyeardate=${v.TransactionDate}`);
+      const s = await request(`/voucherseries/${encodeURIComponent(v.VoucherSeries)}?financialyeardate=${v.TransactionDate}`);
       if (s.VoucherSeries?.Code !== v.VoucherSeries) throw new Error('voucher_series_unavailable');
     },
     async scan(date: string) {
