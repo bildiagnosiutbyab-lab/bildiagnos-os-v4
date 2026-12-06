@@ -5,17 +5,12 @@ import { supabase } from './supabaseClient.js';
 
 const WORKSHOP_ID = 'e2ff2d9c-4e4f-475d-88b5-bbfca33240a5';
 
-// Snapshot de citas reales consultadas el 17/10/2026; solo lectura, sin escritura en Supabase.
-const GOOGLE_PREVIEW = [
-  { id:'google-preview-s5ds6l6rcsqrtn6bulo9ue69oc', starts_at:'2026-10-14T09:00:00+02:00', ends_at:'2026-10-14T10:00:00+02:00', reason:'Lena cambio de alarma', plate_snapshot:'', google_preview:true },
-  { id:'google-preview-iepjtohc5h713525qqn2gt8ens', starts_at:'2026-10-14T10:00:00+02:00', ends_at:'2026-10-14T11:00:00+02:00', reason:'Renanhus', plate_snapshot:'', google_preview:true },
-  { id:'google-preview-hvsc809ik4gl42ja7dq0cptqc0', starts_at:'2026-10-16T08:00:00+02:00', ends_at:'2026-10-16T09:00:00+02:00', reason:'Jonny cambio de frenos traseros', plate_snapshot:'', google_preview:true },
-  { id:'google-preview-7pnuvdhvbrpqod7c0b0pgpnhu0', starts_at:'2026-10-20T08:00:00+02:00', ends_at:'2026-10-20T09:00:00+02:00', reason:'Service renanhus', plate_snapshot:'', google_preview:true },
-  { id:'google-preview-ol0tgvtj76i65ammi2cssc02v0', starts_at:'2026-10-21T08:00:00+02:00', ends_at:'2026-10-21T09:00:00+02:00', reason:'Renanhus', plate_snapshot:'', google_preview:true },
-  { id:'google-preview-nbglo2a8qf3k9vs0ulu7mpbomk', starts_at:'2026-10-27T08:00:00+01:00', ends_at:'2026-10-27T09:00:00+01:00', reason:'Camara', plate_snapshot:'', google_preview:true }
-];
-
 const GOOGLE_TOKEN_KEY = 'bildiagnos-google-calendar-token';
+const RESOURCE_IDS = new Set(['ranulfo-1', 'ranulfo-2', 'extra']);
+const CALENDAR_API = 'https://www.googleapis.com/calendar/v3';
+const SHIFT_START = 8;
+const MECHANIC_END = 17;
+const SHIFT_END = 18.5;
 
 function localInputValue(date = new Date()) {
   const d = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
@@ -33,11 +28,42 @@ function googleEventUrl(a) {
   return 'https://calendar.google.com/calendar/render?' + p.toString();
 }
 function googlePayload(a) {
+  const resource = RESOURCE_IDS.has(a.calendar_resource) ? a.calendar_resource : 'ranulfo-1';
+  const start = new Date(a.starts_at);
+  const end = new Date(a.ends_at || start.getTime() + 60 * 60 * 1000);
+  const allDay = end.getTime() - start.getTime() >= 23 * 60 * 60 * 1000;
+  const date = value => new Date(value).toLocaleDateString('sv-SE');
   return {
     summary: [a.plate_snapshot, a.reason].filter(Boolean).join(' · ') || 'Bildiagnos',
-    description: [a.notes, a.plate_snapshot ? 'Registreringsnummer: ' + a.plate_snapshot : '', 'Bildiagnos appointment: ' + a.id].filter(Boolean).join('\n'),
-    start: { dateTime: new Date(a.starts_at).toISOString(), timeZone: 'Europe/Stockholm' },
-    end: { dateTime: new Date(a.ends_at || new Date(new Date(a.starts_at).getTime() + 60 * 60 * 1000)).toISOString(), timeZone: 'Europe/Stockholm' }
+    description: [String(a.notes || '').replace(/\n?\[BILDIAGNOS_LANE:[^\]]+\]/g, ''), a.plate_snapshot ? 'Registreringsnummer: ' + a.plate_snapshot : '', 'Bildiagnos appointment: ' + a.id].filter(Boolean).join('\n'),
+    start: allDay ? { date: date(start) } : { dateTime: start.toISOString(), timeZone: 'Europe/Stockholm' },
+    end: allDay ? { date: date(end) } : { dateTime: end.toISOString(), timeZone: 'Europe/Stockholm' },
+    extendedProperties: { private: { bildiagnosResource: resource, bildiagnosAppointmentId: a.id } }
+  };
+}
+
+function fromGoogleEvent(event) {
+  const start = event.start?.dateTime || event.start?.date;
+  const end = event.end?.dateTime || event.end?.date;
+  const startDate = event.start?.dateTime ? new Date(start) : new Date(`${start}T00:00:00`);
+  const endDate = event.end?.dateTime ? new Date(end) : new Date(`${end}T00:00:00`);
+  const summary = String(event.summary || 'Reserva');
+  const [first, ...rest] = summary.split(/\s+[·–—-]\s+/);
+  const isPlate = /^[A-ZÅÄÖ]{3}\s?\d{2,3}[A-Z0-9]?$/i.test(first || '');
+  const resource = event.extendedProperties?.private?.bildiagnosResource;
+  const laneTag = String(event.description || '').match(/\[BILDIAGNOS_LANE:(ranulfo-1|ranulfo-2|extra)\]/)?.[1];
+  const body = String(event.description || '')
+    .replace(/\n?\[BILDIAGNOS_LANE:[^\]]+\]/g, '')
+    .replace(/\n?Bildiagnos appointment: [^\n]+/g, '')
+    .replace(/\n?Registreringsnummer: [^\n]+/g, '')
+    .trim();
+  return {
+    starts_at: startDate.toISOString(), ends_at: endDate.toISOString(),
+    reason: (isPlate ? rest.join(' · ') : summary) || 'Reserva',
+    plate_snapshot: isPlate ? first.replace(/\s/g, '').toUpperCase() : null,
+    notes: body || null,
+    calendar_resource: RESOURCE_IDS.has(resource) ? resource : (laneTag || 'ranulfo-1'),
+    status: event.status === 'cancelled' ? 'cancelled' : 'scheduled'
   };
 }
 
@@ -52,9 +78,9 @@ export default function Calendar({ onOpenOrder }) {
   const [selectedAppointment, setSelectedAppointment] = useState(null);
   const [draftLane, setDraftLane] = useState('ranulfo-1');
   const [menuAppointment, setMenuAppointment] = useState(null);
-  const [googleEdits, setGoogleEdits] = useState(() => { try { return JSON.parse(localStorage.getItem('bildiagnos-calendar-preview-edits') || '{}'); } catch { return {}; } });
   const previewRef = useRef(null);
   const dragRef = useRef(null);
+  const syncRef = useRef(null);
   const [dragPreview, setDragPreview] = useState(null);
   const [clockNow, setClockNow] = useState(Date.now());
   const [workBusy, setWorkBusy] = useState(false);
@@ -69,7 +95,7 @@ export default function Calendar({ onOpenOrder }) {
     setLoading(true);
     const { data, error } = await supabase
       .from('appointments')
-      .select('id,starts_at,ends_at,reason,status,plate_snapshot,notes,work_order_id,google_calendar_id,google_event_id,google_synced_at,google_sync_status,work_started_at,work_finished_at,work_paused_at,work_paused_seconds,work_planned_extra_minutes,work_waiting_reason')
+      .select('id,starts_at,ends_at,reason,status,plate_snapshot,notes,calendar_resource,updated_at,work_order_id,google_calendar_id,google_event_id,google_synced_at,google_sync_status,work_started_at,work_finished_at,work_paused_at,work_paused_seconds,work_planned_extra_minutes,work_waiting_reason')
       .eq('workshop_id', WORKSHOP_ID)
       .order('starts_at', { ascending: true });
     if (error) setMånadsage('No se pudo cargar el calendario: ' + error.message);
@@ -85,7 +111,7 @@ export default function Calendar({ onOpenOrder }) {
       if (token) {
         sessionStorage.setItem(GOOGLE_TOKEN_KEY, token);
         setGoogleToken(token);
-        setMånadsage('Google Calendar conectado.');
+        setMånadsage('Google Calendar conectado. Sincronizando citas…');
       }
     });
 
@@ -106,6 +132,15 @@ export default function Calendar({ onOpenOrder }) {
       supabase.removeChannel(channel);
     };
   }, []);
+
+  useEffect(() => {
+    if (!googleToken) return undefined;
+    let active = true;
+    const run = () => { if (active) syncRef.current?.(); };
+    const first = window.setTimeout(run, 400);
+    const interval = window.setInterval(run, 120000);
+    return () => { active = false; window.clearTimeout(first); window.clearInterval(interval); };
+  }, [googleToken]);
 
   async function connectGoogle() {
     setGoogleBusy(true);
@@ -136,10 +171,10 @@ export default function Calendar({ onOpenOrder }) {
     setGoogleBusy(true);
     try {
       const url = a.google_event_id
-        ? 'https://www.googleapis.com/calendar/v3/calendars/primary/events/' + encodeURIComponent(a.google_event_id)
-        : 'https://www.googleapis.com/calendar/v3/calendars/primary/events';
+        ? `${CALENDAR_API}/calendars/${encodeURIComponent(a.google_calendar_id || 'primary')}/events/${encodeURIComponent(a.google_event_id)}`
+        : `${CALENDAR_API}/calendars/${encodeURIComponent(a.google_calendar_id || 'primary')}/events`;
       const response = await fetch(url, {
-        method: a.google_event_id ? 'PUT' : 'POST',
+        method: a.google_event_id ? 'PATCH' : 'POST',
         headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
         body: JSON.stringify(googlePayload(a))
       });
@@ -154,7 +189,7 @@ export default function Calendar({ onOpenOrder }) {
       }
       const event = await response.json();
       const { error } = await supabase.from('appointments').update({
-        google_calendar_id: 'primary',
+        google_calendar_id: a.google_calendar_id || 'primary',
         google_event_id: event.id,
         google_synced_at: new Date().toISOString(),
         google_sync_status: 'synced'
@@ -172,6 +207,101 @@ export default function Calendar({ onOpenOrder }) {
     }
   }
 
+  async function syncWithGoogle() {
+    const token = googleToken || sessionStorage.getItem(GOOGLE_TOKEN_KEY);
+    if (!token || googleBusy) return;
+    setGoogleBusy(true);
+    setMånadsage('Sincronizando cambios de Google Calendar y Bildiagnos…');
+    try {
+      const min = new Date(Date.now() - 30 * 86400000).toISOString();
+      const max = new Date(Date.now() + 365 * 86400000).toISOString();
+      let nextPageToken = '';
+      const remote = [];
+      do {
+        const params = new URLSearchParams({ timeMin: min, timeMax: max, singleEvents: 'true', showDeleted: 'true', maxResults: '2500' });
+        if (nextPageToken) params.set('pageToken', nextPageToken);
+        const response = await fetch(`${CALENDAR_API}/calendars/primary/events?${params}`, { headers: { Authorization: `Bearer ${token}` } });
+        if (response.status === 401) throw new Error('La autorización de Google expiró. Vuelve a conectar Google Calendar.');
+        if (!response.ok) throw new Error(`Google Calendar respondió ${response.status}.`);
+        const page = await response.json();
+        remote.push(...(page.items || []));
+        nextPageToken = page.nextPageToken || '';
+      } while (nextPageToken);
+
+      const { data: localRows, error: loadError } = await supabase.from('appointments')
+        .select('id,starts_at,ends_at,reason,status,plate_snapshot,notes,calendar_resource,updated_at,google_calendar_id,google_event_id,google_synced_at,google_sync_status,work_started_at,work_finished_at,work_paused_at,work_paused_seconds,work_planned_extra_minutes,work_waiting_reason')
+        .eq('workshop_id', WORKSHOP_ID);
+      if (loadError) throw loadError;
+      const byGoogleId = new Map((localRows || []).filter(a => a.google_event_id).map(a => [`${a.google_calendar_id || 'primary'}:${a.google_event_id}`, a]));
+      const byAppointmentId = new Map((localRows || []).map(a => [a.id, a]));
+      let imported = 0, pulled = 0, pushed = 0, cancelled = 0;
+      for (const event of remote) {
+        if (/^Revisar Fortnox$/i.test(event.summary || '')) continue;
+        if (!event.id || event.status === 'cancelled' && !byGoogleId.has(`primary:${event.id}`)) continue;
+        const linkedAppointment = event.extendedProperties?.private?.bildiagnosAppointmentId
+          ? byAppointmentId.get(event.extendedProperties.private.bildiagnosAppointmentId)
+          : null;
+        const directMatch = byGoogleId.get(`primary:${event.id}`);
+        if (!directMatch && linkedAppointment && !linkedAppointment.google_event_id) {
+          const { error } = await supabase.from('appointments').update({
+            google_calendar_id: 'primary', google_event_id: event.id,
+            google_synced_at: new Date().toISOString(), google_sync_status: 'synced'
+          }).eq('id', linkedAppointment.id);
+          if (error) throw error;
+          continue;
+        }
+        const current = directMatch || linkedAppointment;
+        if (!current) {
+          if (event.status === 'cancelled' || !event.start || !event.end) continue;
+          const row = fromGoogleEvent(event);
+          const { error } = await supabase.from('appointments').insert({
+            workshop_id: WORKSHOP_ID, ...row, google_calendar_id: 'primary', google_event_id: event.id,
+            google_synced_at: new Date().toISOString(), google_sync_status: 'synced'
+          });
+          if (error && error.code !== '23505') throw error;
+          if (!error) imported++;
+          continue;
+        }
+        const lastSync = current.google_synced_at ? new Date(current.google_synced_at).getTime() : 0;
+        const remoteTime = event.updated ? new Date(event.updated).getTime() : 0;
+        const localTime = current.updated_at ? new Date(current.updated_at).getTime() : 0;
+        if (event.status === 'cancelled') {
+          if (current.status !== 'cancelled') {
+            const { error } = await supabase.from('appointments').update({ status: 'cancelled', google_synced_at: new Date().toISOString(), google_sync_status: 'synced' }).eq('id', current.id);
+            if (error) throw error;
+            cancelled++;
+          }
+        } else if (remoteTime > lastSync && remoteTime >= localTime) {
+          const { error } = await supabase.from('appointments').update({
+            ...fromGoogleEvent(event), google_calendar_id: 'primary', google_event_id: event.id,
+            google_synced_at: new Date().toISOString(), google_sync_status: 'synced'
+          }).eq('id', current.id);
+          if (error) throw error;
+          pulled++;
+        } else if (localTime > lastSync) {
+          const ok = await pushToGoogle(current);
+          if (ok) pushed++;
+        }
+      }
+      for (const appointment of localRows || []) {
+        if (!appointment.google_event_id && appointment.status !== 'cancelled') {
+          if (await pushToGoogle(appointment)) pushed++;
+        }
+      }
+      await load();
+      setMånadsage(`Sincronización terminada: ${imported} importadas, ${pulled} recibidas de Google, ${pushed} enviadas a Google${cancelled ? `, ${cancelled} canceladas` : ''}.`);
+    } catch (error) {
+      if (/401|expiró/i.test(String(error.message))) {
+        sessionStorage.removeItem(GOOGLE_TOKEN_KEY);
+        setGoogleToken('');
+      }
+      setMånadsage(error.message || 'No se pudo sincronizar Google Calendar.');
+    } finally {
+      setGoogleBusy(false);
+    }
+  }
+  syncRef.current = syncWithGoogle;
+
   async function save(e) {
     e.preventDefault();
     setMånadsage('');
@@ -183,9 +313,10 @@ export default function Calendar({ onOpenOrder }) {
       reason: form.reason || null,
       plate_snapshot: plate || null,
       notes: [form.notes, '[BILDIAGNOS_LANE:' + draftLane + ']'].filter(Boolean).join('\n'),
+      calendar_resource: draftLane,
       status: 'scheduled',
       google_sync_status: googleToken ? 'pending' : null
-    }).select('id,starts_at,ends_at,reason,status,plate_snapshot,notes,work_order_id,google_calendar_id,google_event_id,google_synced_at,google_sync_status,work_started_at,work_finished_at,work_paused_at,work_paused_seconds,work_planned_extra_minutes,work_waiting_reason').single();
+    }).select('id,starts_at,ends_at,reason,status,plate_snapshot,notes,calendar_resource,updated_at,work_order_id,google_calendar_id,google_event_id,google_synced_at,google_sync_status,work_started_at,work_finished_at,work_paused_at,work_paused_seconds,work_planned_extra_minutes,work_waiting_reason').single();
     if (error) { setMånadsage('No se pudo guardar: ' + error.message); return; }
     setShowForm(false);
     setMånadsage('Reserva guardada en Bildiagnos.');
@@ -193,12 +324,22 @@ export default function Calendar({ onOpenOrder }) {
     else await load();
   }
 
+  async function saveAppointment(appointment, updates) {
+    const { data, error } = await supabase.from('appointments').update(updates)
+      .eq('id', appointment.id).eq('workshop_id', WORKSHOP_ID).select('*').single();
+    if (error) throw error;
+    setAppointments(rows => rows.map(row => row.id === appointment.id ? { ...row, ...data } : row));
+    if (data.google_event_id && googleToken) await pushToGoogle(data);
+    return data;
+  }
+
   const LANES = [{id:'ranulfo-1',name:'Ranulfo 1',detail:'Lift 1'},{id:'ranulfo-2',name:'Ranulfo 2',detail:'Lift 2'},{id:'extra',name:'Extra',detail:'Trabajo rápido'}];
-  function laneOf(a) { return String(a.notes||'').match(/\[BILDIAGNOS_LANE:(ranulfo-1|ranulfo-2|extra)\]/)?.[1] || 'ranulfo-1'; }
+  function laneOf(a) { return (RESOURCE_IDS.has(a.calendar_resource) ? a.calendar_resource : null) || String(a.notes||'').match(/\[BILDIAGNOS_LANE:(ranulfo-1|ranulfo-2|extra)\]/)?.[1] || 'ranulfo-1'; }
   function setLane(notes,lane) { return String(notes||'').replace(/\[BILDIAGNOS_LANE:(ranulfo-1|ranulfo-2|extra)\]/g,'').trim() + '\n[BILDIAGNOS_LANE:' + lane + ']'; }
-  const dayAppointments = [...appointments, ...GOOGLE_PREVIEW.map(a => ({...a,...(googleEdits[a.id] || {})}))].filter(a => new Date(a.starts_at).toLocaleDateString('sv-SE') === selectedDay).sort((a,b) => new Date(a.starts_at)-new Date(b.starts_at));
+  const dayAppointments = appointments.filter(a => new Date(a.starts_at).toLocaleDateString('sv-SE') === selectedDay).sort((a,b) => new Date(a.starts_at)-new Date(b.starts_at));
+  const pendingParts = appointments.filter(a => a.status === 'waiting_parts' || /Flemming|Björn/i.test(`${a.reason || ''} ${a.notes || ''}`));
   function shiftDay(n) { const d = new Date(selectedDay + 'T12:00:00'); d.setDate(d.getDate()+n); setSelectedDay(d.toLocaleDateString('sv-SE')); setSelectedAppointment(null); }
-  const beginHour=7, endHour=19, hourSpan=12;
+  const beginHour=SHIFT_START, endHour=SHIFT_END, hourSpan=SHIFT_END-SHIFT_START;
   function hourOf(v) { const d=new Date(v); return d.getHours()+d.getMinutes()/60; }
   function position(a) {
     const start=Math.max(beginHour,Math.min(endHour,hourOf(a.starts_at)));
@@ -237,19 +378,10 @@ export default function Calendar({ onOpenOrder }) {
     if(!preview || (preview.start===d.start&&preview.end===d.end&&preview.lane===d.lane))return;
     const start=new Date(preview.start),end=new Date(preview.end);
     if(start.toLocaleDateString('sv-SE')!==selectedDay || end.toLocaleDateString('sv-SE')!==selectedDay){setMånadsage('Mueve la cita dentro del día seleccionado.');return;}
-    const updates={starts_at:start.toISOString(),ends_at:end.toISOString(),work_planned_extra_minutes:0,notes:setLane(d.a.notes,preview.lane)};
-    if(d.a.google_preview) {
-      const next={...googleEdits,[d.id]:updates};
-      localStorage.setItem('bildiagnos-calendar-preview-edits',JSON.stringify(next));
-      setGoogleEdits(next);
-      setSelectedAppointment(prev=>prev?.id===d.id?{...prev,...updates}:prev);
-      setMånadsage('Cita de Google ajustada en esta prueba y este navegador. El calendario original no cambió.');
-      return;
-    }
+    const updates={starts_at:start.toISOString(),ends_at:end.toISOString(),work_planned_extra_minutes:0,calendar_resource:preview.lane,notes:setLane(d.a.notes,preview.lane)};
     setWorkBusy(true);
-    const {error}=await supabase.from('appointments').update(updates).eq('id',d.id).eq('workshop_id',WORKSHOP_ID);
-    if(error)setMånadsage('No se pudo mover la cita: '+error.message);
-    else {setAppointments(prev=>prev.map(a=>a.id===d.id?{...a,...updates}:a));setSelectedAppointment(prev=>prev?.id===d.id?{...prev,...updates}:prev);}
+    try {const saved=await saveAppointment(d.a,updates);setSelectedAppointment(prev=>prev?.id===d.id?saved:prev);}
+    catch(error){setMånadsage('No se pudo mover la cita: '+error.message);}
     setWorkBusy(false);
   }
   function displayAppointment(a) { return dragPreview?.id===a.id ? {...a,starts_at:new Date(dragPreview.start).toISOString(),ends_at:new Date(dragPreview.end).toISOString(),work_planned_extra_minutes:0} : a; }
@@ -262,19 +394,11 @@ export default function Calendar({ onOpenOrder }) {
     const end=field==='ends_at'?d.getTime():new Date(a.ends_at||new Date(new Date(a.starts_at).getTime()+3600000)).getTime();
     if(end<=start){setMånadsage('La hora de fin debe ser posterior al inicio.');return;}
     const updates={[field]:d.toISOString(),work_planned_extra_minutes:0};
-    if(a.google_preview) {
-      const next={...googleEdits,[a.id]:{...(googleEdits[a.id]||{}),...updates}};
-      localStorage.setItem('bildiagnos-calendar-preview-edits',JSON.stringify(next));
-      setGoogleEdits(next);
-    } else {
-      const {error}=await supabase.from('appointments').update(updates).eq('id',a.id).eq('workshop_id',WORKSHOP_ID);
-      if(error){setMånadsage('No se pudo guardar: '+error.message);return;}
-      setAppointments(prev=>prev.map(item=>item.id===a.id?{...item,...updates}:item));
-    }
-    setSelectedAppointment(prev=>prev?.id===a.id?{...prev,...updates}:prev);
-    setMenuAppointment(prev=>prev?.id===a.id?{...prev,...updates}:prev);
+    try {const saved=await saveAppointment(a,updates);setSelectedAppointment(prev=>prev?.id===a.id?saved:prev);setMenuAppointment(prev=>prev?.id===a.id?saved:prev);}
+    catch(error){setMånadsage('No se pudo guardar: '+error.message);}
   }
   function status(a) {
+    if (a.status === 'waiting_parts' || /Flemming|Björn/i.test(`${a.reason || ''} ${a.notes || ''}`)) return {color:'#d97706',label:'Pendiente de repuestos',remaining:''};
     const started=a.work_started_at ? new Date(a.work_started_at).getTime() : 0;
     const finished=a.work_finished_at ? new Date(a.work_finished_at).getTime() : 0;
     const paused=a.work_paused_at ? new Date(a.work_paused_at).getTime() : 0;
@@ -287,7 +411,7 @@ export default function Calendar({ onOpenOrder }) {
     return {color:'#24a66b',label:'Trabajando',remaining:Math.ceil((planned-elapsed)/60000)+' min restantes'};
   }
   async function workAction(a,action) {
-    if(a.google_preview || workBusy) return;
+    if(workBusy) return;
     setWorkBusy(true);
     try {
       const now=new Date().toISOString();
@@ -308,7 +432,7 @@ export default function Calendar({ onOpenOrder }) {
 
   const grouped = useMemo(() => {
     const out = new Map();
-    for (const a of [...appointments, ...GOOGLE_PREVIEW]) {
+    for (const a of appointments) {
       const key = new Date(a.starts_at).toLocaleDateString('sv-SE');
       if (!out.has(key)) out.set(key, []);
       out.get(key).push(a);
@@ -323,14 +447,22 @@ export default function Calendar({ onOpenOrder }) {
         <button className={googleToken ? 'secondary-button google-connected' : 'primary-button'} onClick={connectGoogle} disabled={googleBusy}>
           <Link2 size={17}/>{googleToken ? 'Google conectado' : 'Conectar Google Calendar'}
         </button>
+        {googleToken && <button className="secondary-button" onClick={syncWithGoogle} disabled={googleBusy}><RefreshCw size={17}/>{googleBusy ? 'Sincronizando…' : 'Sincronizar ahora'}</button>}
         <a className="secondary-button calendar-link" href="https://calendar.google.com/calendar/u/0/r" target="_blank" rel="noreferrer">
           <CalendarDays size={18}/> Abrir Google Calendar <ExternalLink size={15}/>
         </a>
         <button className="secondary-button" onClick={load}><RefreshCw size={17}/> Actualizar</button>
       </div>
 
-      <div className="calendar-message">Vista de prueba: 6 citas reales de Google Calendar (14–27 octubre), copiadas solo para visualización. No se sincronizan automáticamente ni crean órdenes.</div>
+      <div className="calendar-message">Horario mecánico 08:00–17:00 · administración 17:00–18:30 · zona horaria Europe/Stockholm</div>
       {message && <div className="calendar-message">{message}</div>}
+
+      {pendingParts.length > 0 && <section className="calendar-parts-pending" aria-label="Pendientes de repuestos">
+        <strong>Pendientes de repuestos</strong>
+        {pendingParts.map(a => <button key={a.id} type="button" onClick={() => {setSelectedDay(new Date(a.starts_at).toLocaleDateString('sv-SE'));setSelectedAppointment(a);}}>
+          {a.reason || a.plate_snapshot || 'Trabajo pendiente'} <span>{new Date(a.starts_at).toLocaleDateString('sv-SE',{day:'numeric',month:'short'})}</span>
+        </button>)}
+      </section>}
 
       {showForm && (
         <form className="card order-form calendar-form" onSubmit={save}>
@@ -355,20 +487,26 @@ export default function Calendar({ onOpenOrder }) {
           <button type="button" className="secondary-button" onClick={()=>setSelectedDay(new Date().toLocaleDateString('sv-SE'))}>Hoy</button>
           <input type="date" aria-label="Fecha" value={selectedDay} onChange={e=>{setSelectedDay(e.target.value);setSelectedAppointment(null);}}/>
         </div>
-        <div style={{overflowX:'auto'}}>
+        <div className="calendar-desktop-timeline" style={{overflowX:'auto'}}>
           <div style={{minWidth:850}}>
             <div style={{display:'grid',gridTemplateColumns:'115px 1fr',borderBottom:'2px solid #b7c7db'}}>
               <strong style={{padding:10}}>Taller</strong>
-              <div style={{display:'grid',gridTemplateColumns:'repeat(12,minmax(0,1fr))',background:'#dce7f5'}}>
-                {Array.from({length:12},(_,i)=><div key={i} style={{borderLeft:'1px solid #b7c7db',textAlign:'center',padding:'10px 0',fontSize:12}}>{String(i+7).padStart(2,'0')}:00</div>)}
+              <div style={{display:'grid',gridTemplateColumns:'repeat(10,minmax(0,1fr)) minmax(0,0.5fr)',background:'#dce7f5'}}>
+                {Array.from({length:11},(_,i)=><div key={i} style={{borderLeft:'1px solid #b7c7db',textAlign:'center',padding:'10px 0',fontSize:12,background:i>=9?'#fef3c7':'transparent'}}>{String(i+8).padStart(2,'0')}:00</div>)}
               </div>
             </div>
+            <div className="calendar-hours-note"><span>Mecánica · 08:00–17:00</span><span>Administración · 17:00–18:30</span></div>
+            {dayAppointments.some(a => a.ends_at && new Date(a.ends_at)-new Date(a.starts_at) >= 23*60*60*1000) && <div className="calendar-all-day">
+              <strong>Todo el día / hora por confirmar</strong>
+              {dayAppointments.filter(a => a.ends_at && new Date(a.ends_at)-new Date(a.starts_at) >= 23*60*60*1000).map(a => <button type="button" key={a.id} onClick={() => setSelectedAppointment(a)}>{a.reason || a.plate_snapshot}</button>)}
+            </div>}
             {LANES.map(lane=>{
-              const items=dayAppointments.filter(a=> (dragPreview?.id===a.id ? dragPreview.lane : laneOf(a))===lane.id);
+              const items=dayAppointments.filter(a=> !(a.ends_at && new Date(a.ends_at)-new Date(a.starts_at) >= 23*60*60*1000) && (dragPreview?.id===a.id ? dragPreview.lane : laneOf(a))===lane.id);
               return <div key={lane.id} style={{display:'grid',gridTemplateColumns:'115px 1fr',minHeight:80,borderBottom:'1px solid #ccd5df'}}>
-                <div style={{padding:10,borderRight:'1px solid #b7c7db'}}><strong>{lane.name}</strong><div style={{fontSize:11,color:'#64748b'}}>{lane.detail}</div></div>
-                <div data-lane={lane.id} data-calendar-track="true" style={{position:'relative',minHeight:Math.max(80,items.length*44+8),backgroundImage:'linear-gradient(to right,#d5dce5 1px,transparent 1px)',backgroundSize:'8.333333% 100%'}}>
-                  {items.map((a,i)=>{const shown=displayAppointment(a),p=position(shown),st=status(a);return <div key={a.id} onPointerDown={e=>pointerStart(e,a,'move')} onPointerMove={pointerMove} onPointerUp={pointerEnd} onPointerCancel={()=>{dragRef.current=null;previewRef.current=null;setDragPreview(null);}} onContextMenu={e=>{e.preventDefault();setMenuAppointment(a);setSelectedAppointment(a);}} onClick={()=>{if(!dragPreview)setSelectedAppointment(a);}} title={a.google_preview?'Copia de Google: mueve solo en esta prueba':a.reason||'Arrastra para mover'} style={{position:'absolute',top:6+i*44,left:p.left,width:p.width,minWidth:68,height:36,background:st.color,border:'1px solid #64748b',borderRadius:4,color:'#172b3a',cursor:'grab',overflow:'hidden',fontSize:12,padding:'2px 9px',touchAction:'none',userSelect:'none'}}>
+                <div style={{padding:10,borderRight:'1px solid #b7c7db'}}><strong>{lane.name}</strong><div style={{fontSize:11,color:'#64748b'}}>{lane.id==='ranulfo-1'?'Elevador de entrada':lane.id==='ranulfo-2'?'Elevador del fondo':'Trabajos rápidos'}</div></div>
+                <div data-lane={lane.id} data-calendar-track="true" style={{position:'relative',minHeight:Math.max(80,items.length*44+8),backgroundImage:'linear-gradient(to right,#d5dce5 1px,transparent 1px)',backgroundSize:'9.5238095% 100%'}}>
+                  <div aria-hidden="true" style={{position:'absolute',left:`${(MECHANIC_END-SHIFT_START)/hourSpan*100}%`,width:`${(SHIFT_END-MECHANIC_END)/hourSpan*100}%`,top:0,bottom:0,background:'#fef3c7',pointerEvents:'none'}}/>
+                  {items.map((a,i)=>{const shown=displayAppointment(a),p=position(shown),st=status(a);return <div key={a.id} onPointerDown={e=>pointerStart(e,a,'move')} onPointerMove={pointerMove} onPointerUp={pointerEnd} onPointerCancel={()=>{dragRef.current=null;previewRef.current=null;setDragPreview(null);}} onContextMenu={e=>{e.preventDefault();setMenuAppointment(a);setSelectedAppointment(a);}} onClick={()=>{if(!dragPreview)setSelectedAppointment(a);}} title={a.reason||'Arrastra para mover'} style={{position:'absolute',zIndex:1,top:6+i*44,left:p.left,width:p.width,minWidth:68,height:36,background:st.color,border:'1px solid #64748b',borderRadius:4,color:'#172b3a',cursor:'grab',overflow:'hidden',fontSize:12,padding:'2px 9px',touchAction:'none',userSelect:'none'}}>
                     {<span onPointerDown={e=>{e.stopPropagation();pointerStart(e,a,'left');}} style={{position:'absolute',left:0,top:0,bottom:0,width:8,background:'#ffffff70',cursor:'ew-resize'}}/>}
                     <strong>{a.plate_snapshot||a.reason||'Reserva'}</strong><div style={{fontSize:10,whiteSpace:'nowrap'}}>{st.label}</div>
                     {<span onPointerDown={e=>{e.stopPropagation();pointerStart(e,a,'right');}} style={{position:'absolute',right:0,top:0,bottom:0,width:9,background:'#ffffff70',cursor:'ew-resize'}}/>}
@@ -379,19 +517,30 @@ export default function Calendar({ onOpenOrder }) {
             })}
           </div>
         </div>
+        <div className="calendar-mobile-list">
+          {dayAppointments.map(a => {
+            const allDay = a.ends_at && new Date(a.ends_at)-new Date(a.starts_at) >= 23*60*60*1000;
+            const lane = LANES.find(item => item.id === laneOf(a));
+            return <button className="calendar-mobile-event" type="button" key={a.id} onClick={() => setSelectedAppointment(a)}>
+              <span>{allDay ? 'Todo el día · hora por confirmar' : `${new Date(a.starts_at).toLocaleTimeString('sv-SE',{hour:'2-digit',minute:'2-digit'})}–${new Date(a.ends_at || a.starts_at).toLocaleTimeString('sv-SE',{hour:'2-digit',minute:'2-digit'})}`}</span>
+              <strong>{a.plate_snapshot || a.reason || 'Reserva'}</strong>
+              {a.plate_snapshot && <span>{a.reason}</span>}
+              <small>{lane?.name} · {status(a).label}</small>
+            </button>;
+          })}
+        </div>
         {loading&&<p>Cargando citas…</p>}
         {!loading&&dayAppointments.length===0&&<p>Sin reservas para este día.</p>}
         {menuAppointment&&<div role="menu" style={{border:'1px solid #9ba9bc',borderRadius:8,padding:12,marginTop:12,background:'#f3f6fa'}}>
           <strong>Opciones · {menuAppointment.plate_snapshot||menuAppointment.reason}</strong>
           <div style={{display:'flex',flexWrap:'wrap',gap:8,marginTop:8}}>
-            {!menuAppointment.google_preview&&!menuAppointment.work_started_at&&<button type="button" className="primary-button" disabled={workBusy} onClick={()=>workAction(menuAppointment,'start')}>▶ Play</button>}
-            {!menuAppointment.google_preview&&menuAppointment.work_started_at&&!menuAppointment.work_finished_at&&!menuAppointment.work_paused_at&&<button type="button" className="secondary-button" disabled={workBusy} onClick={()=>workAction(menuAppointment,'pause')}>⏸ Pausa</button>}
-            {!menuAppointment.google_preview&&menuAppointment.work_paused_at&&!menuAppointment.work_finished_at&&<button type="button" className="primary-button" disabled={workBusy} onClick={()=>workAction(menuAppointment,'resume')}>▶ Continuar</button>}
-            {!menuAppointment.google_preview&&menuAppointment.work_started_at&&!menuAppointment.work_finished_at&&<button type="button" className="secondary-button" disabled={workBusy} onClick={()=>workAction(menuAppointment,'finish')}>■ Stop</button>}
+            {!menuAppointment.work_started_at&&<button type="button" className="primary-button" disabled={workBusy} onClick={()=>workAction(menuAppointment,'start')}>▶ Play</button>}
+            {menuAppointment.work_started_at&&!menuAppointment.work_finished_at&&!menuAppointment.work_paused_at&&<button type="button" className="secondary-button" disabled={workBusy} onClick={()=>workAction(menuAppointment,'pause')}>⏸ Pausa</button>}
+            {menuAppointment.work_paused_at&&!menuAppointment.work_finished_at&&<button type="button" className="primary-button" disabled={workBusy} onClick={()=>workAction(menuAppointment,'resume')}>▶ Continuar</button>}
+            {menuAppointment.work_started_at&&!menuAppointment.work_finished_at&&<button type="button" className="secondary-button" disabled={workBusy} onClick={()=>workAction(menuAppointment,'finish')}>■ Stop</button>}
             {menuAppointment.plate_snapshot&&<button type="button" className="secondary-button" onClick={()=>onOpenOrder?.(menuAppointment.plate_snapshot)}>Orden</button>}
             <button type="button" className="secondary-button" onClick={()=>setMenuAppointment(null)}>Cerrar</button>
           </div>
-          {menuAppointment.google_preview&&<small>Google: horario editable solo en esta prueba. Para usar el cronómetro, crea una cita propia de Bildiagnos.</small>}
         </div>}
         {selectedAppointment&&<div style={{borderTop:'1px solid #ccd5df',marginTop:14,paddingTop:14}}>
           <h3>{selectedAppointment.plate_snapshot||'Cita'} · {selectedAppointment.reason||'Trabajo'}</h3>
@@ -402,15 +551,15 @@ export default function Calendar({ onOpenOrder }) {
             <label>Fin <input type="time" value={new Date(selectedAppointment.ends_at||new Date(new Date(selectedAppointment.starts_at).getTime()+3600000)).toLocaleTimeString('sv-SE',{hour:'2-digit',minute:'2-digit'})} onChange={e=>saveManualTime(selectedAppointment,'ends_at',e.target.value)}/></label>
             <button type="button" className="secondary-button" onClick={()=>setMenuAppointment(selectedAppointment)}>Opciones · ▶ ⏸ ■</button>
           </div>
-          {!selectedAppointment.google_preview&&<div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+          <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
             {!selectedAppointment.work_started_at&&<button type="button" className="primary-button" disabled={workBusy} onClick={()=>workAction(selectedAppointment,'start')}>Iniciar</button>}
             {selectedAppointment.work_started_at&&!selectedAppointment.work_finished_at&&!selectedAppointment.work_paused_at&&<button type="button" className="secondary-button" disabled={workBusy} onClick={()=>workAction(selectedAppointment,'pause')}>Pausar · esperar piezas</button>}
             {selectedAppointment.work_paused_at&&!selectedAppointment.work_finished_at&&<button type="button" className="primary-button" disabled={workBusy} onClick={()=>workAction(selectedAppointment,'resume')}>Continuar</button>}
             {selectedAppointment.work_started_at&&!selectedAppointment.work_finished_at&&<button type="button" className="secondary-button" disabled={workBusy} onClick={()=>workAction(selectedAppointment,'finish')}>Terminar</button>}
             <button type="button" className="secondary-button" disabled={workBusy} onClick={()=>workAction(selectedAppointment,'shorten')}>−30 min</button>
             <button type="button" className="secondary-button" disabled={workBusy} onClick={()=>workAction(selectedAppointment,'extend')}>+30 min</button>
-          </div>}
-          {selectedAppointment.google_preview&&<small>Google Calendar: vista de prueba, solo lectura</small>}
+          </div>
+          {selectedAppointment.google_event_id&&<small className="sync-ok">Sincronizada con Google Calendar</small>}
           <button type="button" className="secondary-button" style={{marginTop:8}} onClick={()=>setSelectedAppointment(null)}>Cerrar detalles</button>
         </div>}
       </section>
