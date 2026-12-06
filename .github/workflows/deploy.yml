@@ -19,13 +19,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ddf91c763bbd4a5ea414500017413052c56e78c8 # full production app with calendar sync and verified finance goals
+          ref: d90f9f2f5c88f644d1dc0c196b8f0a576ce1bb59 # tested monthly and annual finance history
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: npm
       - name: Install dependencies
         run: npm ci
+      - name: Run finance and year-boundary tests
+        run: npm test
       - name: Build recovered root application (restore production app)
 
         run: npm run build
