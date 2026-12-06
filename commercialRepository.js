@@ -1,3 +1,5 @@
+import { syncReceiptWithFortnox } from './receiptFortnoxSync.mjs';
+export { syncReceiptWithFortnox } from './receiptFortnoxSync.mjs';
 import { supabase } from './supabaseClient.js';
 
 const VAT_RATE = 0.25;
@@ -558,7 +560,8 @@ export async function confirmCommercialPayment(context, form) {
     throwIfError(historyError);
   }
 
-  return payment;
+  const fortnox_sync = await syncReceiptWithFortnox(payment);
+  return { ...payment, fortnox_sync };
 }
 
 export async function removeCommercialService(id) {

@@ -1,0 +1,26 @@
+name: Test minimal receipt sync
+on:
+  push:
+    branches: [fix/receipt-sync-minimal-20261206]
+  pull_request:
+    paths:
+      - receiptFortnoxSync.mjs
+      - commercialRepository.js
+      - CommercialOrderFlow.jsx
+      - scripts/test-receipt-auto-sync.cjs
+      - .github/workflows/test-receipts-minimal.yml
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: node --test scripts/test-receipt-auto-sync.cjs
+      - run: node scripts/test-payment-rounding.cjs
+      - run: npm run build

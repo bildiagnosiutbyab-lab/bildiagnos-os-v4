@@ -3,6 +3,7 @@ import {
   addCommercialPart,
   addCommercialService,
   confirmCommercialPayment,
+  syncReceiptWithFortnox,
   createCommercialInvoice,
   decideCommercialQuote,
   loadCommercialOrder,
@@ -327,7 +328,7 @@ export default function CommercialOrderFlow({ order, onSaved }) {
   const receiptPayable = Number(lastReceipt?.payment?.amount || Math.round(receiptAccountingTotal));
   const run = async (action, success) => {
     setBusy(true); setMessage('Guardando…');
-    try { const value = await action(); await refresh(); await onSaved?.(); setMessage(success); return value; }
+    try { const value = await action(); await refresh(); await onSaved?.(); setMessage(value?.fortnox_sync ? `${success} ${value.fortnox_sync.status === 'dry_run' ? 'Fortnox: simulación completada; sin asientos.' : value.fortnox_sync.status === 'already_linked' ? 'Fortnox: recibo ya enlazado; sin duplicar.' : value.fortnox_sync.status === 'not_applicable' ? '' : 'Fortnox: pendiente de reintento; recibo guardado.'}` : success); return value; }
     catch (error) { setMessage(error.message || 'No se pudo guardar el cambio.'); return null; }
     finally { setBusy(false); }
   };
@@ -448,7 +449,7 @@ export default function CommercialOrderFlow({ order, onSaved }) {
         </form>
         <ul className="commercial-lines">{context.payments.map((item) => {
           const paymentInvoice = context.invoices.find((inv) => inv.id === item.invoice_id) || null;
-          return <li key={item.id}><span>{item.method} · {money(item.amount)}</span><small>{item.receipt_reference || 'Kvitto'} · {date(item.accepted_at)}</small><button type="button" onClick={() => { setLastReceipt({ payment: item, order: workOrder, invoice: paymentInvoice }); window.setTimeout(() => printDocument('receipt'), 0); }}>Imprimir Kvitto</button></li>;
+          return <li key={item.id}><span>{item.method} · {money(item.amount)}</span><small>{item.receipt_reference || 'Kvitto'} · {date(item.accepted_at)}</small><button type="button" onClick={() => { setLastReceipt({ payment: item, order: workOrder, invoice: paymentInvoice }); window.setTimeout(() => printDocument('receipt'), 0); }}>Imprimir Kvitto</button>{['Swish', 'Zettle / Kort'].includes(item.method) && <button type="button" disabled={busy} onClick={() => run(async () => ({ fortnox_sync: await syncReceiptWithFortnox(item) }), 'Comprobación de recibo completada.')}>Probar Fortnox sin contabilizar</button>}</li>;
         })}</ul>
       </section>
 
