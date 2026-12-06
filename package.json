@@ -1,6 +1,7 @@
 {
   "scripts": {
     "start": "vite --host 0.0.0.0",
+    "test": "node --test tests/finance-history.mjs",
     "build": "vite build",
     "preview": "vite preview"
   },
