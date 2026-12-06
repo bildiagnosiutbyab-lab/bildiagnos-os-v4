@@ -32,6 +32,6 @@ const run=()=>send(admin,{workshop_id:'w'},{id:'o'},{id:'j'},input);
  const pdfLib=require('pdf-lib');
  const pdfSource=stripTypeScriptTypes(readFileSync('supabase/functions/fortnox-production-invoice/invoice-pdf.ts','utf8').replace(/^import .*\n/,'').replace('export async function','async function'));
  const generate=new Function('PDFDocument','StandardFonts','rgb',pdfSource+';return invoicePdf')(pdfLib.PDFDocument,pdfLib.StandardFonts,pdfLib.rgb);
- const first=await generate(document),second=await generate(document);assert.deepEqual(first,second);writeFileSync('/workspace/scratch/invoice-email-template-qa.pdf',first);
+ const first=await generate(document),second=await generate(document);assert.deepEqual(first,second);writeFileSync(require('node:path').join(require('node:os').tmpdir(),'invoice-email-template-qa-'+process.pid+'.pdf'),first);
  console.log('PASS: PDF attachment, deterministic preview hash, recipient/amount confirmation, SMTP acceptance, missing configuration, duplicate/race blocking, uncertain outcome and no bookkeeping');
 })().catch(e=>{console.error(e);process.exitCode=1});
