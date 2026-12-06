@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 8351ecf2eeb36525561e455adee62ed5486b2121 # minimal receipt sync only; existing integration; accounting writes blocked
+          ref: b665297a303974174a87245295e3aa0db0693d4b # full production app with calendar sync
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
