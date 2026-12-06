@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 3e1dd782fcc1063a13cd9a7a090d380140c5d09c # recovered app invoice fixed charges visible in print
+          ref: 8351ecf2eeb36525561e455adee62ed5486b2121 # minimal receipt sync only; existing integration; accounting writes blocked
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
