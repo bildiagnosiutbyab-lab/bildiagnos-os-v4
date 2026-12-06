@@ -282,12 +282,27 @@ button { font: inherit; }
 .calendar-form-grid { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
 .calendar-list { display:grid; gap:16px; }
 .calendar-day h2 { margin-top:0; text-transform:capitalize; }
+.calendar-parts-pending { display:grid; gap:8px; margin:0 0 16px; padding:14px; border:1px solid #f59e0b; border-radius:10px; background:#fffbeb; }
+.calendar-parts-pending button { display:flex; justify-content:space-between; gap:10px; text-align:left; border:0; border-radius:7px; padding:9px 10px; background:#fef3c7; color:#78350f; font:inherit; font-weight:600; cursor:pointer; }
+.calendar-parts-pending button span { flex-shrink:0; font-size:.9em; font-weight:500; }
+.calendar-hours-note { display:flex; justify-content:space-between; gap:8px; margin:0 0 8px 115px; padding:7px 10px; font-size:12px; color:#475569; }
+.calendar-hours-note span:last-child { color:#92400e; }
+.calendar-all-day { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:8px 0 10px 115px; padding:9px 12px; border:1px dashed #94a3b8; border-radius:8px; background:#f8fafc; }
+.calendar-all-day button { border:0; border-radius:6px; padding:7px 9px; background:#e2e8f0; font:inherit; text-align:left; cursor:pointer; }
+.calendar-mobile-list { display:none; }
+.calendar-mobile-event { display:grid; gap:5px; padding:12px; border:1px solid #d5deea; border-left:5px solid #2563eb; border-radius:9px; background:#fff; color:#172b3a; text-align:left; font:inherit; cursor:pointer; }
+.calendar-mobile-event > span:first-child { font-size:12px; font-weight:700; color:#334155; }
+.calendar-mobile-event > small { color:#64748b; }
 .appointment-row { display:grid; grid-template-columns:110px 1fr auto; align-items:center; gap:14px; padding:14px 0; border-top:1px solid #e5e7eb; }
 .appointment-time { font-weight:800; font-variant-numeric:tabular-nums; }
 .appointment-main { display:grid; gap:3px; }
 .appointment-main span,.appointment-main small { color:#64748b; }
 @media (max-width:700px) {
   .calendar-form-grid { grid-template-columns:1fr; }
+  .calendar-desktop-timeline { display:none; }
+  .calendar-mobile-list { display:grid; gap:9px; margin-top:10px; }
+  .calendar-hours-note, .calendar-all-day { margin-left:0; }
+  .calendar-hours-note { flex-direction:column; }
   .appointment-row { grid-template-columns:1fr; }
 }
 
