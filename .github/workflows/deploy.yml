@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: b665297a303974174a87245295e3aa0db0693d4b # full production app with calendar sync
+          ref: ddf91c763bbd4a5ea414500017413052c56e78c8 # full production app with calendar sync and verified finance goals
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
