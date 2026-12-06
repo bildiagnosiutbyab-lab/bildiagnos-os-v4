@@ -3,6 +3,7 @@ import {
   addCommercialPart,
   addCommercialService,
   confirmCommercialPayment,
+  previewCommercialReceipt,
   createCommercialInvoice,
   decideCommercialQuote,
   loadCommercialOrder,
@@ -318,16 +319,16 @@ export default function CommercialOrderFlow({ order, onSaved }) {
   const printedVat = Math.round(printedSubtotal * 25) / 100;
   const testPrintMismatch = Boolean(invoicePreview.fortnox_test && Math.abs(Math.round(printedSubtotal + printedVat) - Number(invoicePreview.total || 0)) > 0.01);
   const receiptInvoice = lastReceipt?.invoice || (lastReceipt?.payment?.invoice_id ? context?.invoices.find((item) => item.id === lastReceipt.payment.invoice_id) : null);
-  const receiptLines = receiptInvoice?.fortnox_test ? [...testServiceLines, ...testPartLines] : receiptInvoice ? context?.invoiceItems.filter((item) => item.invoice_id === receiptInvoice.id) || [] : [...testServiceLines, ...testPartLines];
+  const receiptLines = lastReceipt?.payment?.accounting_snapshot?.lines || (receiptInvoice?.fortnox_test ? [...testServiceLines, ...testPartLines] : receiptInvoice ? context?.invoiceItems.filter((item) => item.invoice_id === receiptInvoice.id) || [] : [...testServiceLines, ...testPartLines]);
   // Fortnox Test returns the final total but not subtotal/VAT; derive them from the
   // same order rows used for the invoice, including the 25% VAT and ore rounding.
-  const receiptSubtotal = receiptInvoice?.fortnox_test ? receiptLines.reduce((sum, line) => sum + Number(line.quantity || 0) * Number(line.unit_price || 0), 0) : receiptInvoice ? Number(receiptInvoice.subtotal || 0) : receiptLines.reduce((sum,line)=>sum+Number(line.quantity||0)*Number(line.unit_price||0),0);
-  const receiptVat = receiptInvoice?.fortnox_test ? Math.round(receiptSubtotal * 25) / 100 : receiptInvoice ? Number(receiptInvoice.vat_total || 0) : Math.round(receiptSubtotal*25)/100;
-  const receiptAccountingTotal = receiptInvoice?.fortnox_test ? receiptSubtotal + receiptVat : receiptInvoice ? Number(receiptInvoice.total || 0) : receiptSubtotal + receiptVat;
+  const receiptSubtotal = lastReceipt?.payment?.accounting_snapshot?.subtotal ?? (receiptInvoice?.fortnox_test ? receiptLines.reduce((sum, line) => sum + Number(line.quantity || 0) * Number(line.unit_price || 0), 0) : receiptInvoice ? Number(receiptInvoice.subtotal || 0) : receiptLines.reduce((sum,line)=>sum+Number(line.quantity||0)*Number(line.unit_price||0),0));
+  const receiptVat = lastReceipt?.payment?.accounting_snapshot?.vat ?? (receiptInvoice?.fortnox_test ? Math.round(receiptSubtotal * 25) / 100 : receiptInvoice ? Number(receiptInvoice.vat_total || 0) : Math.round(receiptSubtotal*25)/100);
+  const receiptAccountingTotal = lastReceipt?.payment?.accounting_snapshot?.total ?? (receiptInvoice?.fortnox_test ? receiptSubtotal + receiptVat : receiptInvoice ? Number(receiptInvoice.total || 0) : receiptSubtotal + receiptVat);
   const receiptPayable = Number(lastReceipt?.payment?.amount || Math.round(receiptAccountingTotal));
   const run = async (action, success) => {
     setBusy(true); setMessage('Guardando…');
-    try { const value = await action(); await refresh(); await onSaved?.(); setMessage(success); return value; }
+    try { const value = await action(); await refresh(); await onSaved?.(); setMessage(value?.fortnoxSync ? `${success} Fortnox: ${['posted', 'matched_existing'].includes(value.fortnoxSync.status) ? 'contabilizado; conciliación bancaria pendiente' : 'pendiente de validación o revisión'}.` : success); return value; }
     catch (error) { setMessage(error.message || 'No se pudo guardar el cambio.'); return null; }
     finally { setBusy(false); }
   };
@@ -448,7 +449,7 @@ export default function CommercialOrderFlow({ order, onSaved }) {
         </form>
         <ul className="commercial-lines">{context.payments.map((item) => {
           const paymentInvoice = context.invoices.find((inv) => inv.id === item.invoice_id) || null;
-          return <li key={item.id}><span>{item.method} · {money(item.amount)}</span><small>{item.receipt_reference || 'Kvitto'} · {date(item.accepted_at)}</small><button type="button" onClick={() => { setLastReceipt({ payment: item, order: workOrder, invoice: paymentInvoice }); window.setTimeout(() => printDocument('receipt'), 0); }}>Imprimir Kvitto</button></li>;
+          return <li key={item.id}><span>{item.method} · {money(item.amount)}</span><small>{item.receipt_reference || 'Kvitto'} · {date(item.accepted_at)}</small><button type="button" onClick={() => { setLastReceipt({ payment: item, order: workOrder, invoice: paymentInvoice }); window.setTimeout(() => printDocument('receipt'), 0); }}>Imprimir Kvitto</button>{['Swish', 'Zettle / Kort'].includes(item.method) && <button type="button" disabled={busy} onClick={() => run(() => previewCommercialReceipt(item.id), 'Revisión de recibo completada.')}>Revisar Fortnox</button>}</li>;
         })}</ul>
       </section>
 
@@ -572,7 +573,7 @@ export default function CommercialOrderFlow({ order, onSaved }) {
         <span><small>Mätarställning</small><b>{lastReceipt.order.mileage ? `${lastReceipt.order.mileage} km` : '—'}</b></span>
         <span><small>VIN</small><b>{vehicle.vin || '—'}</b></span>
       </div>
-      {receiptLines.length > 0 && <div className="print-section"><h2>{lastReceipt.payment.preview ? 'Varor och tjänster (ej betalda)' : 'Betalda varor och tjänster'}</h2><table className="print-lines"><thead><tr><th>Benämning</th><th>Antal</th><th>Pris</th><th>Summa</th></tr></thead><tbody>{receiptLines.map((line) => <tr key={line.id}><td>{line.description}</td><td>{line.item_type === 'service' ? Number(line.quantity || 0).toLocaleString('sv-SE',{minimumFractionDigits:2,maximumFractionDigits:2}) : Number(line.quantity || 0).toLocaleString('sv-SE',{maximumFractionDigits:2})}</td><td>{line.item_type === 'service' ? '—' : money(line.unit_price)}</td><td>{money(Number(line.quantity || 0) * Number(line.unit_price || 0))}</td></tr>)}</tbody></table></div>}
+      {receiptLines.length > 0 && <div className="print-section"><h2>{lastReceipt.payment.preview ? 'Varor och tjänster (ej betalda)' : 'Betalda varor och tjänster'}</h2><table className="print-lines"><thead><tr><th>Benämning</th><th>Antal</th><th>Pris</th><th>Summa</th></tr></thead><tbody>{receiptLines.map((line, index) => <tr key={line.id || index}><td>{line.description}</td><td>{line.item_type === 'service' ? Number(line.quantity || 0).toLocaleString('sv-SE',{minimumFractionDigits:2,maximumFractionDigits:2}) : Number(line.quantity || 0).toLocaleString('sv-SE',{maximumFractionDigits:2})}</td><td>{line.item_type === 'service' ? '—' : money(line.unit_price)}</td><td>{money(Number(line.quantity || 0) * Number(line.unit_price || 0))}</td></tr>)}</tbody></table></div>}
       <div className="receipt-bottom">
         <div className="receipt-payment">
           <p><strong>Betalsätt:</strong> {lastReceipt.payment.method}</p>

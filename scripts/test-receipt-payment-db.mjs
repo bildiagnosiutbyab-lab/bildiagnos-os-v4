@@ -1,0 +1,61 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { PGlite } from '@electric-sql/pglite';
+const db = new PGlite();
+const W='00000000-0000-4000-8000-000000000001', O='00000000-0000-4000-8000-000000000002', U='00000000-0000-4000-8000-000000000003';
+await db.exec(`
+create role anon; create role authenticated; create role service_role;
+create schema auth;
+create function auth.uid() returns uuid language sql as $$ select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;
+create function public.is_workshop_member(uuid) returns boolean language sql as $$ select auth.uid()='${U}'::uuid $$;
+create table workshops(id uuid primary key);
+create table work_orders(id uuid primary key,workshop_id uuid,customer_id uuid,vehicle_id uuid,order_number bigint,status_code text,completed_at timestamptz,updated_at timestamptz,version int);
+create table invoices(id uuid primary key,work_order_id uuid,workshop_id uuid,status text,subtotal numeric,vat_total numeric,total numeric);
+create table invoice_items(invoice_id uuid,workshop_id uuid,item_type text,description text,quantity numeric,unit_price numeric,vat_rate numeric);
+create table work_order_services(work_order_id uuid,workshop_id uuid,description text,quantity numeric,estimated_minutes int,unit_price numeric,vat_rate numeric,status text);
+create table work_order_parts(work_order_id uuid,workshop_id uuid,description_snapshot text,quantity numeric,sale_price numeric,vat_rate numeric,status text);
+create table payments(id uuid primary key default gen_random_uuid(),workshop_id uuid,work_order_id uuid,invoice_id uuid,customer_id uuid,vehicle_id uuid,method text,amount numeric,status text,external_reference text,receipt_reference text,created_by uuid,accepted_at timestamptz);
+create table order_status_history(workshop_id uuid,work_order_id uuid,from_status text,to_status text,reason text,source text);
+insert into workshops values('${W}');
+insert into work_orders values('${O}','${W}',null,null,700214,'in_progress',null,null,1);
+insert into work_order_services values('${O}','${W}','Arbete',1,42,1000,.25,'active'),('${O}','${W}','Förbrukningsmaterial',1,null,32,.25,'active');
+insert into work_order_parts values('${O}','${W}','Del',1,1189,25,'active');
+select set_config('request.jwt.claim.sub','${U}',false);
+`);
+await db.exec(readFileSync('supabase/migrations/20261206104739_receipt_fortnox_automation.sql','utf8'));
+const pay = (amount=2401) => db.query(`select to_jsonb(public.confirm_commercial_payment('${O}','Swish',${amount},null,null)) as payment`);
+test('atomic payment records current rows, VAT, rounding, queue and completed order', async () => {
+  const { rows }=await pay(); const p=rows[0].payment;
+  assert.equal(Number(p.amount),2401); assert.equal(p.accounting_snapshot.subtotal,1921); assert.equal(p.accounting_snapshot.vat,480.25); assert.equal(p.accounting_snapshot.rounding,-.25);
+  assert.equal((await db.query('select * from fortnox_receipt_sync_jobs')).rows.length,1);
+  assert.equal((await db.query('select * from order_status_history')).rows.length,1);
+  assert.equal((await db.query(`select status_code from work_orders where id='${O}'`)).rows[0].status_code,'paid');
+  await assert.rejects(pay(),/Ya existe/);
+  await assert.rejects(db.exec('update payments set amount=2500'),/immutable/);
+  await assert.rejects(db.exec(`update payments set accounting_snapshot='{}'`),/immutable/);
+});
+test('stored snapshot survives later order changes and ignores client supplied values', async () => {
+  await db.exec(`update work_order_parts set sale_price=9999`);
+  assert.equal((await db.query('select accounting_snapshot from payments')).rows[0].accounting_snapshot.subtotal,1921);
+  await db.exec(`update work_order_parts set sale_price=1189`);
+});
+test('failure after insert rolls back payment, queue and order together', async () => {
+  await db.exec(`delete from order_status_history; delete from fortnox_receipt_sync_jobs; delete from payments; update work_orders set status_code='in_progress'; alter table order_status_history add constraint simulate_failure check(false);`);
+  await assert.rejects(pay(),/simulate_failure/);
+  assert.equal((await db.query('select * from payments')).rows.length,0);
+  assert.equal((await db.query('select * from fortnox_receipt_sync_jobs')).rows.length,0);
+  assert.equal((await db.query('select status_code from work_orders')).rows[0].status_code,'in_progress');
+  await db.exec('alter table order_status_history drop constraint simulate_failure');
+});
+test('invalid amounts, missing VAT and missing membership leave no payments', async () => {
+  await assert.rejects(pay(2402),/differs/);
+  await assert.rejects(pay(2401.001),/precision/);
+  await db.exec('update work_order_parts set vat_rate=null');
+  await assert.rejects(pay(),/verified 25/);
+  await db.exec('update work_order_parts set vat_rate=25');
+  await db.exec(`select set_config('request.jwt.claim.sub','',false)`);
+  await assert.rejects(pay(),/Authentication/);
+  assert.equal((await db.query('select * from payments')).rows.length,0);
+});
+test.after(async()=>db.close());

@@ -488,77 +488,35 @@ export async function createCommercialInvoice(context, form) {
   return invoice;
 }
 
+export async function previewCommercialReceipt(paymentId) {
+  const result = await supabase.functions.invoke('fortnox-receipt-sync', {
+    body: { paymentId, action: 'preview' },
+  });
+  if (result.error || result.data?.error) throw new Error(await invoiceFunctionError(result, 'No se pudo revisar el recibo en Fortnox.'));
+  return { fortnoxSync: result.data };
+}
+
 export async function confirmCommercialPayment(context, form) {
-  const { workOrder } = context;
-  const invoice = form.invoiceId ? context.invoices.find((item) => item.id === form.invoiceId) : null;
-  if (invoice?.status === 'paid') throw new Error('Fakturan är redan betald.');
-  // Always check the database, not only the potentially stale UI context.
-  const { data: recorded, error: recordedError } = await supabase
-    .from('payments').select('id,amount,status')
-    .eq('work_order_id', workOrder.id).eq('status', 'accepted');
-  throwIfError(recordedError);
-  if (recorded?.length) throw new Error('Ya existe un pago confirmado para esta orden. No se ha duplicado.');
-  const { data: services, error: serviceError } = await supabase.from('work_order_services')
-    .select('description,quantity,estimated_minutes,unit_price,status').eq('work_order_id', workOrder.id);
-  throwIfError(serviceError);
-  const { data: parts, error: partsError } = await supabase.from('work_order_parts')
-    .select('quantity,sale_price,status').eq('work_order_id', workOrder.id);
-  throwIfError(partsError);
-  const net = (services || []).filter(x => !['rejected','removed'].includes(x.status))
-    .reduce((sum,x)=>sum+serviceBillableQuantity(x)*Number(x.unit_price||0),0)
-    +(parts || []).filter(x => !['rejected','removed'].includes(x.status))
-    .reduce((sum,x)=>sum+Number(x.quantity||0)*Number(x.sale_price||0),0);
-  const expectedAmount = Math.round(Number(invoice?.total ?? net * 1.25));
-  const enteredAmount = Number(form.amount);
-  if (!Number.isFinite(enteredAmount) || Math.abs(enteredAmount - expectedAmount) > 0.005) {
-    throw new Error(`Beloppet ska vara ${expectedAmount.toFixed(2)} kr inklusive moms.`);
-  }
-  const receiptReference = `KV-${invoice?.invoice_number || workOrder.order_number}`;
-  const acceptedAt = new Date().toISOString();
-  const { data: payment, error } = await supabase
-    .from('payments')
-    .insert({
-      workshop_id: workOrder.workshop_id,
-      invoice_id: invoice?.id || null,
-      work_order_id: workOrder.id,
-      customer_id: workOrder.customer_id,
-      vehicle_id: workOrder.vehicle_id,
-      method: form.method,
-      amount: enteredAmount,
-      status: 'accepted',
-      external_reference: form.reference || null,
-      receipt_reference: receiptReference,
-      accepted_at: acceptedAt,
-    })
-    .select()
-    .single();
+  const { data: payment, error } = await supabase.rpc('confirm_commercial_payment', {
+    p_order_id: context.workOrder.id,
+    p_method: form.method,
+    p_amount: Number(form.amount),
+    p_reference: form.reference || null,
+    p_invoice_id: form.invoiceId || null,
+  });
   throwIfError(error);
-
-  if (invoice) {
-    const { error: invoiceError } = await supabase.from('invoices').update({ status: 'paid' }).eq('id', invoice.id);
-    throwIfError(invoiceError);
+  // The committed payment/queue survive an unavailable Fortnox connection.
+  // Posting remains server-gated by validated accounting configuration.
+  let fortnoxSync = null;
+  if (['Swish', 'Zettle / Kort'].includes(payment.method)) {
+    try {
+      const result = await supabase.functions.invoke('fortnox-receipt-sync', {
+        body: { paymentId: payment.id, action: 'sync' },
+      });
+      fortnoxSync = result.error ? { status: 'pending', reason: 'connection_unavailable' } : result.data;
+    } catch { fortnoxSync = { status: 'pending', reason: 'connection_unavailable' }; }
   }
-
-  const nextVersion = Number(workOrder.version || 0) + 1;
-  const { error: orderError } = await supabase
-    .from('work_orders')
-    .update({ status_code: 'paid', completed_at: workOrder.completed_at || acceptedAt, updated_at: acceptedAt, version: nextVersion })
-    .eq('id', workOrder.id);
-  throwIfError(orderError);
-
-  if (workOrder.status_code !== 'paid') {
-    const { error: historyError } = await supabase.from('order_status_history').insert({
-      workshop_id: workOrder.workshop_id,
-      work_order_id: workOrder.id,
-      from_status: workOrder.status_code || null,
-      to_status: 'paid',
-      reason: 'Betalning registrerad',
-      source: 'commercial_payment',
-    });
-    throwIfError(historyError);
-  }
-
-  return payment;
+  return { ...payment, fortnoxSync };
 }
 
 export async function removeCommercialService(id) {
