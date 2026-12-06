@@ -1,10 +1,10 @@
 # Swish / Zettle receipts — implementation and activation
 
-Status on 2026-12-06: receipt implementation is in draft PR #8, tested offline. The read-only audit is deployed (v10); the payment migration, posting worker and UI are not deployed or activated. No production payment or Fortnox voucher was created or changed. Two safe local metadata corrections were applied: Zettle clearing account 1510 → 1580 (posting still disabled), and order 700213 linked to verified existing voucher A648/year 2.
+Status on 2026-12-06: receipt implementation is in draft PR #8, tested offline. The read-only audit is deployed (v10) and the guarded receipt worker is deployed (v1). The payment migration and UI are not deployed; production posting remains disabled. No production payment or Fortnox voucher was created or changed. Two safe local metadata corrections were applied: Zettle clearing account 1510 → 1580 (posting still disabled), and order 700213 linked to verified existing voucher A648/year 2.
 
 ## Findings from the live deployment
 
-GitHub Pages is built from commit `3e1dd782fcc1063a13cd9a7a090d380140c5d09c`, pinned by `.github/workflows/deploy-recovery.yml` on main. Editing main's React sources alone does not change the live application. The feature branch starts at that deployed commit.
+GitHub Pages is built from commit `3e1dd782fcc1063a13cd9a7a090d380140c5d09c`, pinned by `.github/workflows/deploy.yml` on main. Editing main's React sources alone does not change the live application. The feature branch starts at that deployed commit.
 
 The existing payment handler makes separate payment, invoice, order and history writes. Its client-side duplicate query is vulnerable to simultaneous submissions. The live queue trigger reads the most recent quote rather than preserving the receipt's lines/VAT. The live receipt functions are read-only; no receipt posting worker exists. The audit has a hardcoded October/November date window and inspects the first 150 vouchers while discarding its prioritized candidates.
 
@@ -48,3 +48,9 @@ The native integration form was prepared with card clearing 1580, fees 6040, no 
 An Enter key in the date input unexpectedly submitted the form and Zettle rejected the save; a deliberate second save after correcting the full draft also failed. Both attempts displayed "Ett fel uppstod när din konfiguration sparades" and "Dina ändringar har inte sparats – försök igen senare." Do not assume the draft is active. Do not retry or disconnect/reconnect blindly: the original start date can backfill already-booked sales. Repair/re-authorize the native connection before activating the custom posting worker. The current browser tab retains the draft and error for review.
 
 The live series API returns `VoucherSeriesCollection` for lists; the old slash URL for a single series returned HTTP 400. The new implementation uses query parameters and the corrected response shape, covered by a regression test. The read-only audit v10 is deployed and verified; it performs no accounting writes.
+
+## Production authorization and migration blocker
+
+The user explicitly approved applying the payment migration and publishing PR #8 with accounting movements blocked. The initial automatic approval review had rejected both production operations pending that explicit approval. After approval, `fortnox-receipt-sync` v1 deployed successfully with JWT verification enabled; its production configuration still has `automatic_posting_enabled=false` and `validated_at=null`.
+
+The approved migration call returned `{"status":"declined","message":"Migration was declined."}`. A read-only schema check confirmed that `payments.accounting_snapshot` still does not exist and no migration entry was added. Do not publish the new React payment handler until the migration is applied: its RPC would be missing. The user has been asked whether a Supabase confirmation was accidentally dismissed. This is a provider-level decline distinct from the earlier automatic risk rejection; its cause has not been established. No workaround or indirect SQL execution was attempted.
