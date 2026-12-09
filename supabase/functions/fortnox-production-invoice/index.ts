@@ -361,10 +361,19 @@ async function invoiceDocument(admin:any,member:any,order:any,job:any){
  const originals=job.request_summary?.rows||[];
  if(!rows.length||rows.length!==originals.length||rows.some((r:any,i:number)=>Number(r.DeliveredQuantity)!==Number(originals[i].quantity)||cents(r.Price)!==cents(originals[i].unitPrice)||Number(r.Discount||0)!==0||Number(r.VAT)!==25))return err("Official invoice rows differ from linked operation",409);
  const net=rows.reduce((sum:number,r:any)=>sum+Number(r.DeliveredQuantity)*Number(r.Price),0);
- const {data:quotes,error:quotesError}=await admin.from("quotes").select("id").eq("work_order_id",order.id).eq("status","approved");
- if(quotesError||quotes?.length!==1)return err("Approved line classification unavailable",409);
- const {data:items,error:itemsError}=await admin.from("quote_items").select("description,quantity,unit_price,item_type").eq("quote_id",quotes[0].id);
- if(itemsError)return err("Approved invoice lines unavailable",409);
+ const {data:quotes,error:quotesError}=await admin.from("quotes").select("id,quote_items(description,quantity,unit_price,item_type)").eq("work_order_id",order.id).eq("status","approved");
+ if(quotesError||!quotes?.length)return err("Approved line classification unavailable",409);
+ const items=quotes[0].quote_items;
+ if(!Array.isArray(items))return err("Approved invoice lines unavailable",409);
+ if(quotes.length>1){
+  const lineKey=(description:string,quantity:number,price:number)=>JSON.stringify([fortnoxDescription(description),Number(quantity),cents(price)]);
+  const signature=(lines:string[])=>JSON.stringify(lines.sort());
+  const typedSignature=(lines:any[])=>signature(lines.map(x=>JSON.stringify([lineKey(x.description,x.quantity,x.unit_price),x.item_type])));
+  const expected=signature(originals.map((r:any)=>lineKey(r.description,r.quantity,r.unitPrice)));
+  const actual=signature(items.map(x=>lineKey(x.description,x.quantity,x.unit_price)));
+  const typed=typedSignature(items);
+  if(actual!==expected||quotes.some((q:any)=>!Array.isArray(q.quote_items)||typedSignature(q.quote_items)!==typed))return err("Approved revisions differ from linked invoice lines",409);
+ }
  const rowTypes=originals.map((r:any)=>{
   const matches=(items||[]).filter((x:any)=>fortnoxDescription(x.description)===fortnoxDescription(r.description)&&Number(x.quantity)===Number(r.quantity)&&cents(x.unit_price)===cents(r.unitPrice));
   const types=[...new Set(matches.map((x:any)=>x.item_type))];
@@ -640,4 +649,3 @@ Deno.serve(async(req:Request)=>{
   }
  }catch(e){return err(e instanceof Error?e.message:"Unexpected error",500);}
 });
-
