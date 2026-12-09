@@ -7,6 +7,7 @@ const invoice = { DocumentNumber: 300081, CustomerNumber: '10004', Currency: 'SE
 const company = { CompanyName: 'Bildiagnos i Utby AB', OrganizationNumber: '559082-4800', BG: '5927-4746', Address: 'Vagnmakaregatan 8C', ZipCode: '41572', City: 'Göteborg', VATNumber: 'SE559082480001' };
 const rows = [{ description: 'Spiralfjäder fram', quantity: 2, unitPrice: 726 }, { description: 'Byte av framfjädrar', quantity: 3, unitPrice: 1000 }];
 const tables = { fortnox_production_authorizations: { tenant_id: 'tenant', company_name: company.CompanyName }, customers: { customer_type: 'company', personal_or_org_number: invoice.OrganisationNumber }, fortnox_customer_links: { fortnox_customer_number: '10004' }, quotes: [{ id: 'q' }], quote_items: rows.map((r,i)=>({ description: r.description, quantity: r.quantity, unit_price: r.unitPrice, item_type: i ? 'service' : 'part' })), vehicles: { registration_plate: 'JAK77J', make: 'Mercedes-Benz', model: 'Vito', model_year: 2019, vin: 'WDF44760313558256' } };
+tables.quotes[0].quote_items = tables.quote_items;
 tables.fortnox_company_billing_profiles = { organisation_number: '5590824800', company_name: company.CompanyName, billing_data: company, source_invoice_number: '300081', verified_at: '2026-11-04' };
 const admin = { from(table) { const chain = { select(){return chain}, eq(){return chain}, order(){return chain}, limit(){return chain}, maybeSingle(){return chain}, single(){return chain}, then(resolve){resolve({data:tables[table],error:null})} }; return chain; } };
 let calls = [], denySettings = false;
@@ -17,6 +18,14 @@ const order = { id:'o', order_number:700200, customer_id:'c', vehicle_id:'v', mi
 (async()=>{
   let result = await getDocument(admin,member,order,job);
   assert.equal(result.status,200); assert.equal(result.body.document.ocr,'30008189'); assert.equal(result.body.document.vehicle.mileage,null); assert.deepEqual(result.body.document.rows.map(r=>r.item_type),['part','service']); assert.equal(result.body.document.due_at,'2026-11-19');
+  const revision = tables.quote_items.map(x=>({...x})).reverse();
+  tables.quotes.push({id:'q2',quote_items:revision});
+  assert.equal((await getDocument(admin,member,order,job)).status,200);
+  revision[0].item_type='part';
+  assert.equal((await getDocument(admin,member,order,job)).status,409);
+  revision.pop();
+  assert.equal((await getDocument(admin,member,order,job)).status,409);
+  tables.quotes.pop();
   invoice.Address2=invoice.Address1;invoice.Address1='';result=await getDocument(admin,member,order,job);assert.equal(result.body.document.customer.address,invoice.Address2);assert.equal(result.body.document.customer.address2,'');invoice.Address1=invoice.Address2;invoice.Address2='';
   denySettings=true;result=await getDocument(admin,member,order,job);assert.equal(result.status,200);assert.equal(result.body.document.company.bankgiro,'5927-4746');assert.equal(result.body.document.company_settings_source,'verified_official_pdf:300081');
   tables.fortnox_company_billing_profiles.organisation_number='other';assert.equal((await getDocument(admin,member,order,job)).status,409);tables.fortnox_company_billing_profiles.organisation_number='5590824800';denySettings=false;
