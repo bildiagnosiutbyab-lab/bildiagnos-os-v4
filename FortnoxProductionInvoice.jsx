@@ -3,7 +3,7 @@ import { supabase } from './supabaseClient.js';
 
 const money = (value) => Number(value).toLocaleString('sv-SE', { style: 'currency', currency: 'SEK' });
 
-export default function FortnoxProductionInvoice({ orderId, expectedTotal, blocked, accounting, onLinked }) {
+export default function FortnoxProductionInvoice({ paymentTermsDays, orderId, expectedTotal, blocked, accounting, onLinked }) {
   const [job, setJob] = useState(null);
   const [preview, setPreview] = useState(null);
   const [busy, setBusy] = useState(true);
@@ -29,7 +29,7 @@ export default function FortnoxProductionInvoice({ orderId, expectedTotal, block
 
   async function invoke(action, extra = {}) {
     const { data, error: requestError } = await supabase.functions.invoke('fortnox-production-invoice', {
-      body: { action, workOrderId: orderId, ...extra },
+      body: { action, paymentTermsDays, workOrderId: orderId, ...extra },
     });
     if (requestError || !data?.ok) {
       let detail = data?.error;
@@ -138,15 +138,17 @@ export default function FortnoxProductionInvoice({ orderId, expectedTotal, block
       const result = await invoke('preview');
       if (current !== generation.current) return;
       validatePreview(result.preview);
-      const confirmed = window.confirm(`Crear una factura REAL en Fortnox para ${result.preview.customerName}\nOrden: ${result.preview.reference}\nTotal: ${money(result.preview.total)} (IVA incluido)\n\nLa factura no se enviará al cliente. ¿Confirmas?`);
+      if (!result.preview.dueDate || !result.preview.invoiceDate || result.preview.paymentTermsDays !== paymentTermsDays) throw new Error('No se pudo confirmar el plazo. Actualiza la vista previa.');
+      const confirmed = window.confirm(`Crear una factura REAL en Fortnox para ${result.preview.customerName}\nOrden: ${result.preview.reference}\nTotal: ${money(result.preview.total)} (IVA incluido)\nPlazo: ${paymentTermsDays} días · Vence: ${result.preview.dueDate}\n\nLa factura no se enviará al cliente. ¿Confirmas?`);
       if (!confirmed) { setPreview(result.preview); return; }
       if (current !== generation.current) return;
       attempted = true;
       // The production function checks Fortnox for duplicates before reserving creation.
-      const created = await invoke('create', { confirmReference: result.preview.reference, confirmTotal: Number(result.preview.total) });
+      const created = await invoke('create', { confirmDueDate: result.preview.dueDate, confirmInvoiceDate: result.preview.invoiceDate, confirmReference: result.preview.reference, confirmTotal: Number(result.preview.total) });
       if (current !== generation.current) return;
       if (!created.documentNumber) throw new Error('No se recibió el número de factura.');
       setJob({ status: 'submitted', documentNumber: created.documentNumber, ocr: created.ocr, invoiceStatus: created.invoiceStatus, sentAt: null });
+      if (!created.scheduleVerified) setError('Factura creada. Verifica el vencimiento en Fortnox antes de enviarla. No crees otra factura.');
       await onLinked?.();
     } catch (failure) {
       if (current === generation.current) setError(attempted ? `${failure.message} Consulta el estado antes de volver a intentar; la factura puede haberse creado.` : failure.message);
