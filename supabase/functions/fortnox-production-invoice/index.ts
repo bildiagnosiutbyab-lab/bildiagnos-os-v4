@@ -6,6 +6,11 @@ const reply=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status
 const err=(message:string,status=400)=>reply({ok:false,error:message},status);
 function requireEnv(name:string){const v=Deno.env.get(name);if(!v)throw new Error("Missing server configuration: "+name);return v;}
 function cents(v:unknown){return Math.round(Number(v)*100);}
+function officialAmountMatchesLinkedQuote(invoice:any,expectedTotal:unknown){
+ const expected=cents(expectedTotal),total=cents(invoice?.Total),rounding=cents(invoice?.RoundOff??0);
+ return Number.isSafeInteger(expected)&&Number.isSafeInteger(total)&&Number.isSafeInteger(rounding)
+ &&Math.abs(rounding)<=50&&total===expected+rounding;
+}
 function vatFraction(v:unknown){const n=Number(v);return Number.isFinite(n)&&n>=0&&n<=100?(n>1?n/100:n):NaN;}
 function payloadValues(value:any):string[]{
  if(value==null)return [];
@@ -61,7 +66,17 @@ function fortnoxDescription(value:unknown){
  if(!valid.test(text))throw new Error("Invoice description contains characters unsupported by Fortnox; review the text before creation");
  return text;
 }
-function buildInvoicePayload(customerNumber:unknown,reference:string,lines:any[],orderNumber:unknown){
+function invoiceSchedule(days:unknown, now=new Date()){
+ if(typeof days!=="number"||![10,15,20,30].includes(days))throw new Error("Selecciona 10, 15, 20 o 30 días y actualiza la vista previa.");
+ const invoiceDate=new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Stockholm",year:"numeric",month:"2-digit",day:"2-digit"}).format(now);
+ const due=new Date(invoiceDate+"T00:00:00Z");
+ due.setUTCDate(due.getUTCDate()+days);
+ return {invoiceDate,dueDate:due.toISOString().slice(0,10),paymentTermsDays:days};
+}
+function scheduleMatches(invoice:any,plan:any){
+ return !!invoice && invoice.InvoiceDate===plan.invoiceDate && invoice.DueDate===plan.dueDate && String(invoice.TermsOfPayment)===String(plan.paymentTermsDays);
+}
+function buildInvoicePayload(customerNumber:unknown,reference:string,lines:any[],orderNumber:unknown,plan:ReturnType<typeof invoiceSchedule>){
  const number=String(customerNumber??"").trim();
  if(!number||["null","undefined"].includes(number.toLowerCase()))throw new Error("Valid Fortnox customer number required");
  if(!/^BOS-\d+$/.test(reference)||reference.length>50)throw new Error("Valid BOS invoice reference required");
@@ -73,7 +88,7 @@ function buildInvoicePayload(customerNumber:unknown,reference:string,lines:any[]
   // domestic 25% VAT/sales accounts; VAT:25 without an account is custom VAT.
   return {Description:description,DeliveredQuantity:String(quantity),Price:price,Discount:0,VATCode:"MP1"};
  });
- return {Invoice:{CustomerNumber:number,Currency:"SEK",VATIncluded:false,AdministrationFee:0,Freight:0,YourReference:reference,ExternalInvoiceReference1:reference,InvoiceRows:rows,Remarks:"Bildiagnos arbetsorder "+orderNumber}};
+ return {Invoice:{InvoiceDate:plan.invoiceDate,DueDate:plan.dueDate,TermsOfPayment:String(plan.paymentTermsDays),CustomerNumber:number,Currency:"SEK",VATIncluded:false,AdministrationFee:0,Freight:0,YourReference:reference,ExternalInvoiceReference1:reference,InvoiceRows:rows,Remarks:"Bildiagnos arbetsorder "+orderNumber}};
 }
 
 async function fortnoxAccess(tenant:string,scope="companyinformation customer invoice article payment"){
@@ -125,7 +140,7 @@ async function bookkeepInvoice(admin:any,existingJob:any,h:Record<string,string>
   if(error)throw new Error("Booked in Fortnox, but local confirmation could not be stored");
   return {booked:true,alreadyBooked:true};
  }
- if(current.Cancelled===true||current.Credit===true||cents(current.Total)!==cents(existingJob.request_summary?.total)||![current.YourReference,current.ExternalInvoiceReference1].includes(existingJob.request_summary?.reference))throw new Error("Official invoice identity/amount changed; bookkeeping blocked");
+ if(current.Cancelled===true||current.Credit===true||!officialAmountMatchesLinkedQuote(current,existingJob.request_summary?.total)||![current.YourReference,current.ExternalInvoiceReference1].includes(existingJob.request_summary?.reference))throw new Error("Official invoice identity/amount changed; bookkeeping blocked");
  const method=await invoiceAccountingMethod(current,h);
  if(method==="CASH")throw new Error("Método de caja (kontantmetoden): Fortnox contabiliza al registrar el cobro. No se ha contabilizado ni registrado ningún pago.");
  if(method!=="ACCRUAL")throw new Error("Método contable no verificado; contabilización bloqueada hasta comprobarlo en Fortnox.");
@@ -334,6 +349,7 @@ async function invoiceDocument(admin:any,member:any,order:any,job:any){
  const h=await fortnoxAccess(authorization.tenant_id);
  const number=String(job.fortnox_document_number),reference="BOS-"+order.order_number;
  const invoice=(await api("/invoices/"+encodeURIComponent(number),h)).Invoice;
+ if(job.request_summary?.dueDate&&!scheduleMatches(invoice,job.request_summary))return err("Envío bloqueado. Revisa en Fortnox el plazo de "+job.request_summary.paymentTermsDays+" días y el vencimiento "+job.request_summary.dueDate+". No crees otra factura.",409);
  const company=(await api("/companyinformation",h)).CompanyInformation;
  if(company)company.OrganisationNumber=company.OrganizationNumber||company.OrganisationNumber;
  let settings:any,settingsSource="fortnox_api";
@@ -355,16 +371,25 @@ async function invoiceDocument(admin:any,member:any,order:any,job:any){
   return err("Wrong production company",409);
  }
  if(!invoice||String(invoice.DocumentNumber)!==number||invoice.Cancelled===true||invoice.Credit===true||invoice.Currency!=="SEK"||![invoice.ExternalInvoiceReference1,invoice.YourReference].includes(reference))return err("Official invoice identity/reference/status mismatch",409);
- if(cents(invoice.Total)!==cents(job.request_summary?.total)||cents(invoice.TotalVAT)!==cents(job.request_summary?.vat))return err("Official invoice amount differs from linked operation",409);
+ if(!officialAmountMatchesLinkedQuote(invoice,job.request_summary?.total)||cents(invoice.TotalVAT)!==cents(job.request_summary?.vat))return err("Official invoice amount differs from linked operation",409);
  if(customer.customer_type==="company"&&org(invoice.OrganisationNumber)!==org(customer.personal_or_org_number))return err("Official organization number mismatch",409);
  const rows=(invoice.InvoiceRows||[]).filter((r:any)=>Number(r.DeliveredQuantity)>0);
  const originals=job.request_summary?.rows||[];
  if(!rows.length||rows.length!==originals.length||rows.some((r:any,i:number)=>Number(r.DeliveredQuantity)!==Number(originals[i].quantity)||cents(r.Price)!==cents(originals[i].unitPrice)||Number(r.Discount||0)!==0||Number(r.VAT)!==25))return err("Official invoice rows differ from linked operation",409);
  const net=rows.reduce((sum:number,r:any)=>sum+Number(r.DeliveredQuantity)*Number(r.Price),0);
- const {data:quotes,error:quotesError}=await admin.from("quotes").select("id").eq("work_order_id",order.id).eq("status","approved");
- if(quotesError||quotes?.length!==1)return err("Approved line classification unavailable",409);
- const {data:items,error:itemsError}=await admin.from("quote_items").select("description,quantity,unit_price,item_type").eq("quote_id",quotes[0].id);
- if(itemsError)return err("Approved invoice lines unavailable",409);
+ const {data:quotes,error:quotesError}=await admin.from("quotes").select("id,quote_items(description,quantity,unit_price,item_type)").eq("work_order_id",order.id).eq("status","approved");
+ if(quotesError||!quotes?.length)return err("Approved line classification unavailable",409);
+ const items=quotes[0].quote_items;
+ if(!Array.isArray(items))return err("Approved invoice lines unavailable",409);
+ if(quotes.length>1){
+  const lineKey=(description:string,quantity:number,price:number)=>JSON.stringify([fortnoxDescription(description),Number(quantity),cents(price)]);
+  const signature=(lines:string[])=>JSON.stringify(lines.sort());
+  const typedSignature=(lines:any[])=>signature(lines.map(x=>JSON.stringify([lineKey(x.description,x.quantity,x.unit_price),x.item_type])));
+  const expected=signature(originals.map((r:any)=>lineKey(r.description,r.quantity,r.unitPrice)));
+  const actual=signature(items.map(x=>lineKey(x.description,x.quantity,x.unit_price)));
+  const typed=typedSignature(items);
+  if(actual!==expected||quotes.some((q:any)=>!Array.isArray(q.quote_items)||typedSignature(q.quote_items)!==typed))return err("Approved revisions differ from linked invoice lines",409);
+ }
  const rowTypes=originals.map((r:any)=>{
   const matches=(items||[]).filter((x:any)=>fortnoxDescription(x.description)===fortnoxDescription(r.description)&&Number(x.quantity)===Number(r.quantity)&&cents(x.unit_price)===cents(r.unitPrice));
   const types=[...new Set(matches.map((x:any)=>x.item_type))];
@@ -372,7 +397,12 @@ async function invoiceDocument(admin:any,member:any,order:any,job:any){
  });
  if(rowTypes.some((t:any)=>!["service","part"].includes(t)))return err("Work/parts classification mismatch; document blocked",409);
  if(cents(net+Number(invoice.TotalVAT)+Number(invoice.RoundOff||0))!==cents(invoice.Total))return err("Official invoice totals do not reconcile",409);
- const required={OCR:invoice.OCR,InvoiceDate:invoice.InvoiceDate,DueDate:invoice.DueDate,CustomerName:invoice.CustomerName,Address:invoice.Address1||invoice.Address2,ZipCode:invoice.ZipCode,City:invoice.City,CompanyBG:company.BG,CompanyAddress:company.Address,CompanyZipCode:company.ZipCode,CompanyCity:company.City,CompanyVATNumber:company.VATNumber};
+ // Simplified invoices for private customers up to 4,000 SEK including VAT
+ // can omit buyer postal address. Preserve the Fortnox billing snapshot unchanged.
+ const simplifiedPrivateInvoice=customer.customer_type==="person"&&Number.isFinite(Number(invoice.Total))&&Number(invoice.Total)>0&&Number(invoice.Total)<=4000;
+ const required={OCR:invoice.OCR,InvoiceDate:invoice.InvoiceDate,DueDate:invoice.DueDate,CustomerName:invoice.CustomerName,
+  ...(!simplifiedPrivateInvoice?{Address:invoice.Address1||invoice.Address2,ZipCode:invoice.ZipCode,City:invoice.City}:{}),
+  CompanyBG:company.BG,CompanyAddress:company.Address,CompanyZipCode:company.ZipCode,CompanyCity:company.City,CompanyVATNumber:company.VATNumber};
  const missing=Object.entries(required).filter(([,value])=>!value).map(([key])=>key);
  if(missing.length)return err("Official billing or bank details incomplete: "+missing.join(", "),409);
  const {data:vehicle,error:vehicleError}=await admin.from("vehicles").select("registration_plate,make,model,model_year,vin").eq("id",order.vehicle_id).eq("workshop_id",member.workshop_id).maybeSingle();
@@ -583,8 +613,10 @@ Deno.serve(async(req:Request)=>{
   const {data:authorization}=await admin.from("fortnox_production_authorizations").select("tenant_id,company_name").eq("workshop_id",member.workshop_id).eq("status","verified").order("verified_at",{ascending:false}).limit(1).maybeSingle();
   if(!authorization?.tenant_id||authorization.company_name!=="Bildiagnos i Utby AB")return err("Production Fortnox authorization not verified");
   const reference="BOS-"+order.order_number;
-  const preview={orderNumber:order.order_number,customerNumber:String(customerNumber),customerName:customer.display_name,reference,total:quote.total,vat:quote.vat_total,rows:lines.map((l:any)=>({description:l.description,quantity:Number(l.quantity),unitPrice:Number(l.unit_price),vatRate:vatFraction(l.vat_rate)}))};
+  const plan=invoiceSchedule(input.paymentTermsDays??15);
+  const preview={...plan,orderNumber:order.order_number,customerNumber:String(customerNumber),customerName:customer.display_name,reference,total:quote.total,vat:quote.vat_total,rows:lines.map((l:any)=>({description:l.description,quantity:Number(l.quantity),unitPrice:Number(l.unit_price),vatRate:vatFraction(l.vat_rate)}))};
   if(action==="preview")return reply({ok:true,dryRun:true,mode:"production_preview",preview,message:"No invoice created or sent"});
+  if(input.paymentTermsDays!==plan.paymentTermsDays||input.confirmDueDate!==plan.dueDate||input.confirmInvoiceDate!==plan.invoiceDate)return err("Actualiza Bildiagnos y confirma de nuevo el vencimiento antes de crear la factura.",409);
   if(input.confirmReference!==reference)return err("Explicit order reference confirmation required");
   if(cents(input.confirmTotal)!==quoteTotal)return err("Confirm the current invoice total before creation",409);
   // Unique work_order_id is the idempotency barrier. Never automatically retry a reserved/uncertain job.
@@ -597,7 +629,7 @@ Deno.serve(async(req:Request)=>{
    if(found)return err("Fortnox invoice already exists; creation blocked",409);
   }
   const reservation=existingJob?.status==="reconciled"
-    ?await admin.from("fortnox_invoice_jobs").update({status:"reserved",updated_at:new Date().toISOString()}).eq("id",existingJob.id).eq("status","reconciled").select("id").single()
+    ?await admin.from("fortnox_invoice_jobs").update({status:"reserved",request_summary:preview,error_message:null,updated_at:new Date().toISOString()}).eq("id",existingJob.id).eq("status","reconciled").select("id").single()
     :await admin.from("fortnox_invoice_jobs").insert({workshop_id:member.workshop_id,work_order_id:orderId,status:"reserved",request_summary:preview}).select("id").single();
   const {data:job,error:reservationError}=reservation;
   if(reservationError||!job)return err("Invoice already reserved or database lock failed; do not retry",409);
@@ -622,7 +654,7 @@ Deno.serve(async(req:Request)=>{
      await admin.from("fortnox_customer_sync_locks").update({status:"linked",fortnox_customer_number:String(customerNumber)}).eq("workshop_id",member.workshop_id).eq("organisation_number",identifier);
    }
    if(!customerNumber)throw new Error("Fortnox customer unresolved");
-   const body=buildInvoicePayload(customerNumber,reference,lines,order.order_number);
+   const body=buildInvoicePayload(customerNumber,reference,lines,order.order_number,plan);
    attempted=true;
    const result=await fetch("https://api.fortnox.se/3/invoices",{method:"POST",headers:{Authorization:"Bearer "+access,Accept:"application/json","Content-Type":"application/json"},body:JSON.stringify(body)});
    const parsed=await readFortnoxResponse(result);
@@ -632,7 +664,7 @@ Deno.serve(async(req:Request)=>{
    if(!number)throw new Error("Fortnox response lacks invoice number; reconcile manually");
    const {data:saved,error:saveError}=await admin.from("fortnox_invoice_jobs").update({status:"submitted",fortnox_document_number:number,ocr:String(payload?.Invoice?.OCR||""),invoice_status:String(payload?.Invoice?.Status||"created"),updated_at:new Date().toISOString()}).eq("id",job.id).eq("status","reserved").select("id").maybeSingle();
    if(saveError||!saved)throw new Error("Fortnox invoice created but persistence failed; manual reconciliation required");
-   return reply({ok:true,created:true,sent:false,documentNumber:number,ocr:String(payload?.Invoice?.OCR||""),invoiceStatus:String(payload?.Invoice?.Status||"created"),reference});
+   return reply({ok:true,created:true,sent:false,scheduleVerified:scheduleMatches(payload.Invoice,plan),dueDate:payload.Invoice.DueDate,documentNumber:number,ocr:String(payload?.Invoice?.OCR||""),invoiceStatus:String(payload?.Invoice?.Status||"created"),reference});
   }catch(e){
    const message=e instanceof Error?e.message:"Unknown error";
    await admin.from("fortnox_invoice_jobs").update({status:attempted?"uncertain":"failed",error_message:message,updated_at:new Date().toISOString()}).eq("id",job.id);
