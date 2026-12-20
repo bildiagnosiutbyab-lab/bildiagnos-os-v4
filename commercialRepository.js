@@ -338,6 +338,13 @@ function commercialLines(context) {
   return [...services, ...parts];
 }
 
+export function currentOrderAmounts(context) {
+  const lines = context ? commercialLines(context) : [];
+  const totals = quoteTotals(lines);
+  return { count: lines.length, subtotal: Math.round(totals.subtotal * 100) / 100,
+    vat: Math.round(totals.vatTotal * 100) / 100, total: Math.round(totals.total * 100) / 100 };
+}
+
 export async function prepareCommercialQuote(context, settings) {
   const { workOrder } = context;
   const lines = commercialLines(context);
