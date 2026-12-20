@@ -34,13 +34,10 @@ const statusLabels = {
 function statusLabel(value) { return statusLabels[value] || value || ''; }
 
 function dueDateFromDays(days) {
-  const d = new Date();
-  d.setHours(12, 0, 0, 0);
-  d.setDate(d.getDate() + Number(days || 0));
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
+  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Stockholm' }).format(new Date());
+  const due = new Date(today + 'T00:00:00Z');
+  due.setUTCDate(due.getUTCDate() + Number(days));
+  return due.toISOString().slice(0, 10);
 }
 
 function money(value) { return `${SEK.format(Number(value || 0))} kr`; }
@@ -455,7 +452,7 @@ export default function CommercialOrderFlow({ order, onSaved }) {
 
       <section className="commercial-card">
         <h3>Faktura</h3>
-        <FortnoxProductionInvoice key={`${orderId}:${displayedTotal}:${pricePending}`} orderId={orderId} expectedTotal={displayedTotal} blocked={pricePending} accounting={context.productionDocument?.bookkeeping} onLinked={refresh} />
+        <FortnoxProductionInvoice paymentTermsDays={Number(invoiceForm.paymentTermsDays)} key={`${orderId}:${displayedTotal}:${pricePending}`} orderId={orderId} expectedTotal={displayedTotal} blocked={pricePending} accounting={context.productionDocument?.bookkeeping} onLinked={refresh} />
         <form className="commercial-inline-form invoice-form" onSubmit={(event) => { event.preventDefault(); run(() => createCommercialInvoice(context, { ...invoiceForm, dueDate: dueDateFromDays(invoiceForm.paymentTermsDays) }), 'Faktura skapad.').then((created) => created && setLastInvoice({ ...created, billing_snapshot: { ...(created.billing_snapshot || {}), email: invoiceForm.email } })); }}>
           <input required type="email" placeholder="Kundens e-post" value={invoiceForm.email} onChange={(e) => setInvoiceForm({ ...invoiceForm, email: e.target.value })} />
           <label className="invoice-terms">Betalningsvillkor
@@ -465,7 +462,7 @@ export default function CommercialOrderFlow({ order, onSaved }) {
               <option value="20">20 dagar</option>
               <option value="30">30 dagar</option>
             </select>
-            <small>Förfallodatum: {date(dueDateFromDays(invoiceForm.paymentTermsDays))}</small>
+            <small>Förfallodatum: {dueDateFromDays(invoiceForm.paymentTermsDays)}</small>
           </label>
           <input placeholder="Referens" value={invoiceForm.reference} onChange={(e) => setInvoiceForm({ ...invoiceForm, reference: e.target.value })} />
           <button disabled={busy || pricePending}>Crear documento interno (sin Fortnox)</button>
