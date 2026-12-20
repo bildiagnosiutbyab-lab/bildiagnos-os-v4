@@ -84,7 +84,7 @@ function ServiceLineEditor({ item, busy, onSave, onDelete }) {
     <label>{fixedCharge ? 'Avgift' : 'Arbete'}<textarea rows="2" value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} /></label>
     <label>{fixedCharge ? 'Antal (st)' : 'Timmar'}<input type="number" min="0" step="0.01" value={draft.hours} onChange={(e) => setDraft({ ...draft, hours: e.target.value })} /></label>
     <label>{fixedCharge ? 'Pris/st' : 'Pris/h'}<input type="number" min="0" step="0.01" value={draft.unitPrice} onChange={(e) => setDraft({ ...draft, unitPrice: e.target.value })} /></label>
-    <small>{statusLabel(item.status)} · {Number(draft.hours || 0).toFixed(2).replace('.', ',')} {fixedCharge ? 'st' : 'h'} × {Number(draft.unitPrice) > 0 ? money(Number(draft.unitPrice)) + (fixedCharge ? '/st = ' : '/h = ') + money(Number(draft.unitPrice) * Number(draft.hours || 0)) : 'Pris saknas'}</small>
+    <small>{statusLabel(item.status)} · {fixedCharge ? Number(draft.hours || 0).toFixed(2).replace('.', ',') + ' st' : Math.round(Number(draft.hours || 0) * 60) + ' min'} × {Number(draft.unitPrice) > 0 ? money(Number(draft.unitPrice)) + (fixedCharge ? '/st = ' : '/h = ') + money(Number(draft.unitPrice) * (fixedCharge ? Number(draft.hours || 0) : Math.round(Number(draft.hours || 0) * 60) / 60)) : 'Pris saknas'}</small>
     <div className="commercial-line-actions"><button type="button" disabled={busy} onClick={() => onSave(draft)}>Spara</button><button type="button" className="reject-button" disabled={busy} onClick={onDelete}>Ta bort</button></div>
   </li>;
 }
