@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: d90f9f2f5c88f644d1dc0c196b8f0a576ce1bb59 # tested monthly and annual finance history
+          ref: 7868388b0fab04e2ba61c199a567a9fad862a586 # selected Fortnox payment terms and due date validation
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
