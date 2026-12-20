@@ -15,6 +15,7 @@ import {
   updateCommercialService,
   isFixedChargeService,
   serviceBillableQuantity,
+  currentOrderAmounts,
 } from './commercialRepository.js';
 import { supabase } from './supabaseClient.js';
 import DeliveryNoteReader from './DeliveryNoteReader.jsx';
@@ -146,9 +147,7 @@ export default function CommercialOrderFlow({ order, onSaved }) {
     const invoice = data.invoices?.find((item) => !['cancelled', 'credited'].includes(item.status)) || null;
     // The payment field must reflect the CURRENT order lines, not an old
     // invoice from a previous version of the order (e.g. 79,815 vs 5,565).
-    const liveNet = data.services.reduce((sum,x)=>sum+(!['rejected','removed'].includes(x.status)?Number(x.estimated_minutes||0)/60*Number(x.unit_price||0):0),0)
-      + data.parts.reduce((sum,x)=>sum+(!['rejected','removed'].includes(x.status)?Number(x.quantity||0)*Number(x.sale_price||0):0),0);
-    const accountingTotal = Math.round(liveNet * 1.25 * 100) / 100;
+    const accountingTotal = currentOrderAmounts(data).total;
     const payableTotal = Math.round(accountingTotal);
     const invoiceMatchesOrder = invoice && Math.abs(Number(invoice.total || 0) - accountingTotal) < 0.01;
     setPaymentForm((current) => ({
@@ -266,28 +265,9 @@ export default function CommercialOrderFlow({ order, onSaved }) {
   const feeLines = quoteLines.filter((item) => item.item_type === 'service' && isFixedChargeService(item.description));
   const partLines = quoteLines.filter((item) => item.item_type === 'part');
   const pricePending = quoteLines.length > 0 && quoteLines.some((item) => Number(item.unit_price) === 0);
-  const liveLines = useMemo(() => {
-    if (!context) return [];
-    const services = context.services
-      .filter((item) => !['rejected', 'removed'].includes(item.status))
-      .map((item) => ({
-        quantity: serviceBillableQuantity(item),
-        unit_price: Number(item.unit_price || 0),
-      }));
-    const parts = context.parts
-      .filter((item) => !['rejected', 'removed'].includes(item.status))
-      .map((item) => ({
-        quantity: Number(item.quantity || 1),
-        unit_price: Number(item.sale_price || 0),
-      }));
-    return [...services, ...parts];
-  }, [context]);
-  // Work/service and part prices are entered excluding VAT. Keep the live
-  // order calculation in the same basis as Fortnox: net + 25% VAT.
-  const liveSubtotal = liveLines.reduce((sum, item) => sum + item.quantity * item.unit_price, 0);
-  const liveVat = liveSubtotal * 0.25;
-  const liveTotal = liveSubtotal + liveVat;
-  const quoteMatchesLiveOrder = quoteLines.length === liveLines.length &&
+  const { count, subtotal: liveSubtotal, vat: liveVat, total: liveTotal } =
+    useMemo(() => currentOrderAmounts(context), [context]);
+  const quoteMatchesLiveOrder = quoteLines.length === count &&
     Math.abs(Number(quote?.subtotal || 0) - liveSubtotal) < 0.005 &&
     Math.abs(Number(quote?.total || 0) - liveTotal) < 0.005;
   const displayedSubtotal = quoteMatchesLiveOrder ? Number(quote?.subtotal || 0) : liveSubtotal;
