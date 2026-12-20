@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 7868388b0fab04e2ba61c199a567a9fad862a586 # selected Fortnox payment terms and due date validation
+          ref: aa0e1a59e583b3f02013c0b4b6db2ca3929dd010 # Fortnox terms and minute-based labor amounts
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
