@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: aa0e1a59e583b3f02013c0b4b6db2ca3929dd010 # Fortnox terms and minute-based labor amounts
+          ref: a75ca0d0466d9e16b96cd70c468be0504d9e7799 # Fortnox terms and minute-based labor amounts
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
