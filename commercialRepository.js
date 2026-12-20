@@ -9,6 +9,17 @@ export function isFixedChargeService(description) {
   return /^(miljöavgift|förbrukningsmaterial)\b/i.test(String(description || '').trim());
 }
 
+function laborFields(description, hours, rate) {
+  const minutes = Math.round(hours * 60);
+  if (isFixedChargeService(description) || minutes % 3 === 0 || !Number.isFinite(minutes)) {
+    return { description, quantity: hours, unit_price: rate };
+  }
+  // Three decimal places cannot represent this duration. Bill one operation at its exact cent amount.
+  const amount = Math.round(minutes * Math.round(rate * 100) / 60) / 100;
+  const duration = [minutes >= 60 && Math.floor(minutes / 60) + ' h', minutes % 60 + ' min'].filter(Boolean).join(' ');
+  return { description: description + ' · ' + duration + ' à ' + rate.toLocaleString('sv-SE') + ' kr/h', quantity: 1, unit_price: amount };
+}
+
 export function serviceBillableQuantity(service) {
   return isFixedChargeService(service.description)
     ? Number(service.quantity ?? 1)
@@ -201,9 +212,7 @@ export async function updateCommercialService(id, input) {
   throwIfError(error);
   if (quoteLinks.editableIds.length) {
     const { error: lineError } = await supabase.from('quote_items').update({
-      description,
-      quantity: fixedCharge ? hours : Math.round(hours * 60) / 60,
-      unit_price: unitPrice,
+      ...laborFields(description, fixedCharge ? hours : Math.round(hours * 60) / 60, unitPrice),
     }).eq('service_id', id).in('quote_id', quoteLinks.editableIds);
     throwIfError(lineError);
   }
@@ -310,9 +319,7 @@ function commercialLines(context) {
     .filter((item) => !['rejected', 'removed'].includes(item.status))
     .map((item) => ({
       item_type: 'service',
-      description: item.description,
-      quantity: serviceBillableQuantity(item),
-      unit_price: Number(item.unit_price || 0),
+      ...laborFields(item.description, serviceBillableQuantity(item), Number(item.unit_price || 0)),
       vat_rate: normalizeVatRate(item.vat_rate),
       service_id: item.id,
       part_line_id: null,
